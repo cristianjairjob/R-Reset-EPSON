@@ -16,6 +16,8 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
 from backend import Ewr, EwrError, Request, Target, parse_targets, MODES
 import ui
+import updates
+import webbrowser
 from ui import RoundedSurface, RoundedButton, RoundedField, RoundedProgress, Badge, rounded
 
 BASE = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
@@ -112,7 +114,7 @@ def dark_titlebar(win):
         pass
 
 class App:
-    def __init__(self, root):
+    def __init__(self, root, check_updates=True):
         self.root = root
         self.engine = Ewr(BASE / "engine")
         self.targets = []
@@ -159,6 +161,27 @@ class App:
             self.log(str(e), kind="error")
         root.after_idle(lambda: dark_titlebar(root))
         root.after(100, self.poll)
+        if check_updates:
+            self.check_updates()
+
+    def check_updates(self):
+        # A daemon worker never touches Tk. Ignore results after the UI deadline.
+        deadline = time.monotonic() + 5
+        def worker():
+            release = updates.check_latest()
+            if release and time.monotonic() <= deadline:
+                self.events.put(("update_available", release))
+        threading.Thread(target=worker, daemon=True).start()
+
+    def show_update(self, release):
+        version, url = release
+        self.update_text.set(f"EWR {version} disponible. Descarga manual recomendada.")
+        self.update_url = url
+        self.update_card.grid()
+
+    def open_update(self):
+        if self.update_url:
+            threading.Thread(target=webbrowser.open, args=(self.update_url,), daemon=True).start()
 
     def set_badge(self, text):
         self.badge.set("●  " + text)
@@ -214,8 +237,23 @@ class App:
         brand.grid(row=0, column=0, sticky="ew")
         tools.grid(row=0, column=1, sticky="e")
 
+        self.update_url = None
+        self.update_text = tk.StringVar()
+        self.update_card = card(shell)
+        self.update_card.grid(row=1, column=0, sticky="ew", pady=(0, 13))
+        self.update_card.columnconfigure(0, weight=1)
+        self.update_label = label(self.update_card, textvariable=self.update_text,
+                                  font=(FONT, 10), wraplength=340)
+        self.update_label.grid(row=0, column=0, sticky="ew", padx=16, pady=(10, 5))
+        update_tools = tk.Frame(self.update_card, bg=PANEL)
+        update_tools.grid(row=1, column=0, sticky="w", padx=16, pady=(0, 12))
+        self.update_btn = button(update_tools, "Ver release oficial", self.open_update, small=True)
+        self.update_btn.pack(side="left")
+        button(update_tools, "Cerrar", self.update_card.grid_remove, small=True).pack(side="left", padx=8)
+        self.update_card.grid_remove()
+
         conn = card(shell)
-        conn.grid(row=1, column=0, sticky="ew", pady=(0, 13))
+        conn.grid(row=2, column=0, sticky="ew", pady=(0, 13))
         conn.columnconfigure(0, weight=1)
         label(conn, "01  /  CONEXIÓN", fg=MUTED, font=(FONT, 9, "bold")).grid(row=0, column=0, columnspan=2, sticky="w", padx=18, pady=(14, 5))
         selector = tk.Frame(conn, bg=PANEL)
@@ -235,7 +273,7 @@ class App:
         connection_buttons.grid(row=1, column=1, sticky="e", padx=(0, 18), pady=(0, 15))
 
         body = tk.Frame(shell, bg=BG)
-        body.grid(row=2, column=0, sticky="ew", pady=(0, 13))
+        body.grid(row=3, column=0, sticky="ew", pady=(0, 13))
         body.columnconfigure(0, weight=5)
         body.columnconfigure(1, weight=4)
         status = card(body)
@@ -307,7 +345,7 @@ class App:
         self.warning.grid(row=2, column=0, sticky="ew", padx=18, pady=(9, 15))
 
         logs = card(shell)
-        logs.grid(row=3, column=0, sticky="ew")
+        logs.grid(row=4, column=0, sticky="ew")
         top = tk.Frame(logs, bg=PANEL)
         top.pack(fill="x", padx=16, pady=(12, 9))
         top.columnconfigure(0, weight=1)
@@ -350,7 +388,7 @@ class App:
         self.banner_label.pack(fill="x", padx=16, pady=(0, 12))
 
         footer = tk.Frame(shell, bg=BG)
-        footer.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        footer.grid(row=5, column=0, sticky="ew", pady=(10, 0))
         footer.columnconfigure(0, weight=1)
         footer_text = label(footer, "R / Reset · Interfaz independiente de Epson", fg=DIM, font=(FONT, 9))
         footer_text.grid(row=0, column=0, sticky="w")
@@ -408,6 +446,7 @@ class App:
                 log_tools.grid_configure(row=1 if stack_logs else 0, column=0 if stack_logs else 1,
                                          sticky="w" if stack_logs else "e",
                                          pady=(7, 0) if stack_logs else 0)
+            wrap(self.update_label, width - 36)
             wrap(footer_text, width - self.backup_btn.winfo_reqwidth() - 15)
             wrap(self.banner_label, width - 36)
             wrap(self.model_label, max(120, status.winfo_width()-38))
@@ -829,7 +868,9 @@ class App:
                 kind, item = self.events.get_nowait()
             except queue.Empty:
                 break
-            if kind == "log":
+            if kind == "update_available":
+                self.show_update(item)
+            elif kind == "log":
                 self.log(str(item))
             elif kind == "raw":
                 self.log(str(item), detail=True, kind="raw")
@@ -1004,7 +1045,7 @@ def main():
             # Smoke-test the real UI without connecting a printer or sending writes.
             root = tk.Tk()
             root.withdraw()
-            app = App(root)
+            app = App(root, check_updates=False)
             root.deiconify()
             root.update_idletasks()
             try:
@@ -1025,6 +1066,13 @@ def main():
                         assert widget.winfo_rootx() >= left-2, str(widget)
                         assert widget.winfo_rootx() + widget.winfo_width() <= right+2, str(widget)
                 app.set_badge("Listo")
+                assert not app.update_card.winfo_manager()
+                app.show_update(("1.7.0", updates.RELEASES + "v1.7.0"))
+                root.update_idletasks()
+                assert app.update_card.winfo_manager() == "grid"
+                assert app.update_btn.winfo_rootx() + app.update_btn.winfo_width() <= app.viewport.winfo_rootx() + app.viewport.winfo_width()
+                app.update_card.grid_remove()
+                assert not app.update_card.winfo_manager()
                 assert all(b.cget("state") == "disabled" and b.shape is not None for b in app.buttons)
                 for b in app.buttons:
                     assert b.itemcget(b.shape, "fill") == ui.DISABLED[0]

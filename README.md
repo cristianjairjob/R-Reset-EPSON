@@ -50,3 +50,7 @@ Realice mantenimiento físico de almohadillas antes de resetear; no se retira ti
 Se conserva build.bat, el icono R, la descarga del motor oficial fijado con SHA-256 y el workflow windows-latest. El EXE no está firmado digitalmente. La compilación ejecuta pruebas unitarias de argumentos, transporte y errores del motor, y el smoke test del EXE abre el EWR real con --help en JSON para verificar sus flags publicados, e inicializa la interfaz sin enviar comandos a una impresora, comprobando el modo ligero, el registro, los bordes de los botones deshabilitados, su activación y las dimensiones de controles esenciales a dos anchos de ventana. Las pruebas unitarias usan fixtures exclusivamente de test, no un motor simulado dentro de la aplicación. No prueban hardware real.
 
 Referencias del motor: [README v1.6.2](https://github.com/RxNaison/Epson-Waste-Reset/blob/v1.6.2/README.md), [parser CLI](https://github.com/RxNaison/Epson-Waste-Reset/blob/v1.6.2/cli/args.cpp), [contrato JSON Lines](https://github.com/RxNaison/Epson-Waste-Reset/blob/v1.6.2/docs/json-output.md).
+
+## Actualizaciones de EWR
+
+Al iniciar se consulta una sola vez la última release estable oficial de GitHub en segundo plano. Timeout de red de 4 segundos y plazo de aviso de 5 segundos. Solo una versión superior a la incluida (1.6.2) muestra una tarjeta descartable con enlace oficial. Sin conexión, errores o versiones iguales/anteriores no se muestra nada. No se descarga ni reemplaza el motor automáticamente; el build sigue fijado a 1.6.2.
