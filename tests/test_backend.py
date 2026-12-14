@@ -98,7 +98,11 @@ class FrontendTests(unittest.TestCase):
                 self.assertIn("Original motor error", out.error)
                 self.assertIn(("raw", json.dumps(records[-1])), events)
                 self.assertIn(("text", ("stderr", "native stderr")), events)
-                self.assertEqual(popen.call_args.args[0][0], str(root/"ewr.exe"))
+                # Windows TEMP may use an 8.3 alias (e.g. RUNNER~1), while
+                # Ewr resolves the directory to its long path. Compare file identity.
+                executable = Path(popen.call_args.args[0][0])
+                self.assertTrue(executable.samefile(root / "ewr.exe"))
+                self.assertTrue(Path(popen.call_args.kwargs["cwd"]).samefile(root))
                 self.assertFalse(popen.call_args.kwargs["shell"])
 
     def test_native_text_and_exit(self):

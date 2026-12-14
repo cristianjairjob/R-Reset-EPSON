@@ -15,10 +15,10 @@ jobs:
     env:
       PYTHONUTF8: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
           architecture: x64
@@ -39,7 +39,7 @@ jobs:
           $p = Start-Process -FilePath (Resolve-Path 'dist/R-Reset.exe') -ArgumentList '--self-test' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "EXE self-test failed: $($p.ExitCode)" }
       - name: Upload Windows distribution
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: R-Reset-Windows-x64
           path: dist/
@@ -52,7 +52,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: R-Reset-Windows-x64
           path: dist
