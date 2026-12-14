@@ -1,74 +1,117 @@
+"""Unit tests of argument forwarding and subprocess protocol (no hardware)."""
+import io
 import json
+from pathlib import Path
 import tempfile
 import unittest
-from pathlib import Path
-from backend import (Target, EwrError, Outcome, command_flags, parse_targets, check_outcome,
-                     writes, load_backup, verified_write, verified_maintenance)
+from unittest.mock import patch
+from backend import Ewr, EwrError, Request, parse_targets
 
-class BackendTests(unittest.TestCase):
-    def setUp(self):
-        self.t = Target("USB", "usb-path", "L3150", "MFG:EPSON", 1)
-    def test_detect(self):
-        data = {"interfaces": [{"index":1,"path":"usb-path","model_match":"L3150","device_id":"MFG:EPSON"}],
-                "network_printers":[{"address":"192.168.1.3","model_match":"L3150"},{"address":"--yes"}]}
-        out = parse_targets(data)
-        self.assertEqual(len(out),2)
-        self.assertEqual(out[0],self.t)
-        self.assertEqual(out[1].args(),["--ip","192.168.1.3","--model","L3150"])
-    def test_authorization(self):
-        for cmd in ["reset","nozzle-check","head-clean","power-clean","restore"]:
-            with self.assertRaises(EwrError):
-                command_flags(cmd,self.t)
-        for cmd in ["reset","head-clean","power-clean","nozzle-check"]:
-            args = command_flags(cmd,self.t,authorized=True)
-            self.assertIn("--yes",args)
-            self.assertNotIn("--force-yes",args)
-    def test_restore_dry_run(self):
-        args = command_flags("restore", self.t, backup="backup.json", dry=True)
-        self.assertIn("--dry-run",args)
-        self.assertNotIn("--yes",args)
-    def test_result_validation(self):
-        h = {"ewr":"1.6.2","command":"status"}
-        r = {"command":"status","ok":True,"exit":0,"data":{}}
-        self.assertTrue(check_outcome("status",0,h,r).ok)
+
+class FakeProcess:
+    def __init__(self, out, err=b"", code=0):
+        self.stdout = io.BytesIO(out)
+        self.stderr = io.BytesIO(err)
+        self.stdin = io.BytesIO()
+        self.code = code
+    def __enter__(self):
+        return self
+    def __exit__(self, *_):
+        return False
+    def wait(self):
+        return self.code
+    def poll(self):
+        return self.code
+
+
+class FrontendTests(unittest.TestCase):
+    def test_discovery(self):
+        targets = parse_targets({"interfaces": [{"index": 2, "path": "usb", "model_match": None}],
+                                 "network_printers": [{"address": "192.168.1.23", "model_match": "L3150"}]})
+        self.assertEqual([x.args() for x in targets], [["--interface", "2"], ["--ip", "192.168.1.23"]])
+
+    def test_reset_and_preview(self):
+        flags = Request("reset", "usb", "2", "L3150").flags()
+        self.assertIn("--yes", flags)
+        self.assertNotIn("--force-yes", flags)
+        self.assertIn("--json-version", flags)
+        self.assertEqual(flags[flags.index("--interface")+1], "2")
+        self.assertNotIn("--yes", Request("dry-run", cartridge=True).flags())
+        self.assertIn("--cartridge", Request("reset", cartridge=True).flags())
+
+    def test_file_restore_and_dump(self):
+        args = Request("restore", source="a file.txt", dry=True).flags()
+        self.assertEqual(args[1], str(Path("a file.txt").resolve()))
+        self.assertIn("--dry-run", args)
+        self.assertNotIn("--yes", args)
+        self.assertIn("--full", Request("dump", full=True).flags())
+        self.assertNotIn("--yes", Request("restore-all", source="file.txt").flags())
+        self.assertNotIn("--json", Request("restore-all", source="file.txt").flags())
+
+    def test_maintenance_flags(self):
+        self.assertEqual(Request("nozzle-check", pattern="alt").flags()[:2], ["--nozzle-check", "alt"])
+        for level in ("gentle", "normal", "medium", "strong"):
+            flags = Request("head-clean", level=level, group="black", route="print-data").flags()
+            self.assertEqual(flags[:2], ["--head-clean", level])
+            self.assertIn("--clean-group", flags)
+            self.assertIn("--print-data", flags)
+            self.assertIn("--yes", flags)
+        self.assertIn("--power-clean", Request("power-clean").flags())
+        self.assertIn("--factory-as-print-data", Request("power-clean", route="factory-as-print-data").flags())
+
+    def test_discovery_and_diagnostics_flags(self):
+        self.assertIn("--all-keys", Request("find-key", all_keys=True).flags())
+        self.assertIn("--yes", Request("find-addresses", full=True).flags())
+        self.assertIn("--usb-soft-reset", Request("status", soft_reset=True).flags())
+        self.assertNotIn("--no-update", Request("list", offline=False).flags())
+        self.assertTrue(Request("find-key").can_stop)
+        self.assertFalse(Request("reset").can_stop)
+        self.assertFalse(Request("find-key", soft_reset=True).can_stop)
+
+    def test_native_options(self):
+        flags = Request("status", "ip-auto").flags()
+        self.assertEqual(flags[flags.index("--ip")+1], "auto")
+        self.assertNotIn("--json", flags)
+        self.assertNotIn("--yes", Request("find-addresses", native=True, consent="ask").flags())
+        self.assertIn("--yes", Request("head-clean", native=True).flags())
+        self.assertIn("--force-yes", Request("reset", consent="force").flags())
         with self.assertRaises(EwrError):
-            check_outcome("status",1,h,r)
-        with self.assertRaises(EwrError):
-            check_outcome("status",0,dict(h,ewr="1.5.0"),r)
-    def test_plan(self):
-        self.assertEqual(writes({"planned_writes":[{"address":12,"value":0}]}),((12,0),))
-        for invalid in (None, [], [{"address":12,"value":256}], [{"address":12,"value":0},{"address":12,"value":1}]):
-            with self.assertRaises(EwrError):
-                writes({"planned_writes":invalid})
-    def test_backup(self):
-        data = {"format":"ewr-backup","version":1,"complete":True,"model":"L3150","target":"waste",
-                "printer":{"serial":"ABC123"},"bytes":[{"address":12,"value":80}]}
+            Request("reset", "ip-auto", consent="force").flags()
+
+    def test_engine_result_forwarding(self):
         with tempfile.TemporaryDirectory() as d:
-            p = Path(d)/"backup.json"
-            p.write_text(json.dumps(data))
-            obj,h = load_backup(p)
-            self.assertEqual(obj,data)
-            self.assertEqual(len(h),64)
-            data["printer"]["serial"] = None
-            p.write_text(json.dumps(data))
-            with self.assertRaises(EwrError):
-                load_backup(p)
-    def test_reset_verified(self):
-        d = dict(target="waste",phase="done",writes=dict(total=2,verified=2),verification=dict(ran=True,mismatches=0,unread=0),
-                 overrides=[],backup=dict(complete=True,file="backups/a.json"))
-        o = Outcome("reset","1.6.2",0,{"ok":True,"data":d})
-        self.assertTrue(verified_write(o))
-        d["backup"]["complete"] = False
-        self.assertFalse(verified_write(o))
-        d["backup"]["complete"] = True
-        d["verification"]["unread"] = 1
-        self.assertFalse(verified_write(o))
-    def test_maintenance(self):
-        d = dict(action="head-clean",phase="done",sent=True,started=True,overrides=[])
-        o = Outcome("head-clean","1.6.2",0,{"ok":True,"data":d})
-        self.assertTrue(verified_maintenance(o))
-        d["phase"] = "timed_out"
-        self.assertFalse(verified_maintenance(o))
+            root = Path(d)
+            for name in ("ewr.exe", "database.json"):
+                (root/name).write_bytes(b"test fixture")
+            records = [
+                {"v":1, "seq":0, "type":"hello", "ewr":"1.6.2", "command":"status"},
+                {"v":1, "seq":1, "type":"event", "code":"read", "message":"original event"},
+                {"v":1, "seq":2, "type":"result", "command":"status", "ok":False, "exit":1,
+                 "error_code":"not_supported", "error":"Original motor error", "data":{"model":"R220"}}
+            ]
+            raw = ("\n".join(json.dumps(x) for x in records)+"\n").encode()
+            events = []
+            with patch("backend.subprocess.Popen", return_value=FakeProcess(raw, b"native stderr", 1)) as popen:
+                out = Ewr(root).run(Request("status", "usb", "2"), lambda k,v: events.append((k,v)))
+                self.assertFalse(out.ok)
+                self.assertEqual(out.result, records[-1])
+                self.assertIn("Original motor error", out.error)
+                self.assertIn(("raw", json.dumps(records[-1])), events)
+                self.assertIn(("text", ("stderr", "native stderr")), events)
+                self.assertEqual(popen.call_args.args[0][0], str(root/"ewr.exe"))
+                self.assertFalse(popen.call_args.kwargs["shell"])
+
+    def test_native_text_and_exit(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for name in ("ewr.exe", "database.json"):
+                (root/name).write_bytes(b"test fixture")
+            events = []
+            with patch("backend.subprocess.Popen", return_value=FakeProcess(b"Native question? ", b"", 2)):
+                out = Ewr(root).run(Request("status", native=True), lambda k,v: events.append((k,v)))
+                self.assertTrue(out.native)
+                self.assertEqual(out.code, 2)
+                self.assertIn(("text", ("stdout", "Native question? ")), events)
 
 if __name__ == "__main__":
     unittest.main()

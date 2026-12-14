@@ -1,7 +1,6 @@
-"""R / Reset: adaptador seguro del contrato JSON Lines de EWR v1.6.2."""
+"""Thin frontend adapter for the official EWR v1.6.2 CLI; no printer logic."""
 from __future__ import annotations
-import hashlib
-import ipaddress
+import codecs
 import json
 import os
 import subprocess
@@ -10,325 +9,254 @@ from dataclasses import dataclass
 from pathlib import Path
 
 VERSION = "1.6.2"
-MAINTENANCE = {"nozzle-check": ["--nozzle-check"], "head-clean": ["--head-clean", "normal"], "power-clean": ["--power-clean"]}
+MODES = ("list", "status", "info", "dry-run", "reset", "dump", "restore",
+         "nozzle-check", "head-clean", "power-clean", "find-addresses", "find-key",
+         "help", "restore-all")
+MAINTENANCE = ("nozzle-check", "head-clean", "power-clean")
+READ_ONLY = ("list", "status", "info", "dry-run", "dump", "find-key", "help")
+
 class EwrError(RuntimeError):
     pass
-
-def digest(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 @dataclass(frozen=True)
 class Target:
     transport: str
     locator: str
-    model: str
+    model: str = ""
     device_id: str = ""
     index: int = 0
-    serial: str = ""
-    @property
-    def identity(self):
-        return (self.transport, self.locator, self.model, self.device_id, self.serial)
+
     @property
     def label(self):
-        return f"{self.model or 'Modelo desconocido'} | " + (f"USB #{self.index}" if self.transport == "USB" else self.locator)
+        return f"{self.model or 'Modelo no identificado'} | " + (f"USB #{self.index}" if self.transport == "USB" else self.locator)
+
     def args(self):
-        if self.transport == "USB":
-            if self.index < 1:
-                raise EwrError("Interfaz USB inválida.")
-            result = ["--interface", str(self.index)]
-        else:
-            result = ["--ip", str(ipaddress.IPv4Address(self.locator))]
-        if self.model:
-            result += ["--model", self.model]
-        return result
+        return ["--interface", str(self.index)] if self.transport == "USB" else ["--ip", self.locator]
+
+def parse_targets(data):
+    targets = []
+    for row in data.get("interfaces") or []:
+        if type(row.get("index")) is int and row["index"] > 0:
+            targets.append(Target("USB", row.get("path") or "", row.get("model_match") or "", row.get("device_id") or "", row["index"]))
+    for row in data.get("network_printers") or []:
+        if row.get("address"):
+            targets.append(Target("RED", row["address"], row.get("model_match") or row.get("reported_model") or "", row.get("device_id") or ""))
+    return targets
+
+@dataclass(frozen=True)
+class Request:
+    mode: str
+    transport: str = "auto"
+    locator: str = ""
+    model: str = ""
+    source: str = ""
+    dry: bool = False
+    cartridge: bool = False
+    full: bool = False
+    all_keys: bool = False
+    pattern: str = "normal"
+    level: str = "normal"
+    group: str = "all"
+    route: str = "auto"
+    soft_reset: bool = False
+    offline: bool = True
+    native: bool = False
+    consent: str = "yes"  # GUI explicitly confirms before requesting yes/force.
+
+    @property
+    def interactive(self):
+        return self.native or self.transport == "ip-auto" or self.mode == "restore-all"
+
+    @property
+    def changes(self):
+        return self.mode in (*MAINTENANCE, "find-addresses") or (self.mode in ("reset", "restore", "restore-all") and not self.dry)
+
+    @property
+    def can_stop(self):
+        return self.mode == "find-key" and not self.soft_reset
+
+    def flags(self):
+        if self.mode not in MODES:
+            raise EwrError("Modo no reconocido por la interfaz.")
+        args = [] if self.mode == "reset" else ["--" + self.mode]
+        if self.mode in ("restore", "restore-all"):
+            if not self.source.strip():
+                raise EwrError("Seleccione el archivo EWR.")
+            args.append(str(Path(self.source).expanduser().resolve()))
+        if self.mode == "nozzle-check" and self.pattern == "alt":
+            args.append("alt")
+        if self.mode == "head-clean":
+            args.append(self.level)
+        if self.mode in ("head-clean", "power-clean") and self.group != "all":
+            args += ["--clean-group", self.group]
+        if self.mode in MAINTENANCE and self.route != "auto":
+            args.append("--" + self.route)
+        if self.dry and self.mode != "dry-run":
+            args.append("--dry-run")
+        if self.cartridge:
+            args.append("--cartridge")
+        if self.full:
+            args.append("--full")
+        if self.all_keys:
+            args.append("--all-keys")
+        if self.soft_reset:
+            args.append("--usb-soft-reset")
+        if self.transport == "usb":
+            if not self.locator.strip().isdigit() or int(self.locator) < 1:
+                raise EwrError("Indique el número de interfaz de --list.")
+            args += ["--interface", self.locator.strip()]
+        elif self.transport in ("ip", "ip-auto"):
+            ip = "auto" if self.transport == "ip-auto" else self.locator.strip()
+            if not ip or ip.startswith("-"):
+                raise EwrError("Indique la dirección IP.")
+            args += ["--ip", ip]
+        if self.model.strip():
+            if self.model.strip().startswith("-"):
+                raise EwrError("Nombre de modelo inválido.")
+            args += ["--model", self.model.strip()]
+        if self.offline:
+            args.append("--no-update")
+        if not self.interactive:
+            args += ["--json", "--json-version", "1"]
+        if self.consent == "force":
+            if self.transport == "ip-auto" or self.mode == "restore-all":
+                raise EwrError("EWR exige teclado para esta opción; use confirmación nativa.")
+            args.append("--force-yes")
+        elif self.consent == "yes" and self.changes and self.transport != "ip-auto" and self.mode != "restore-all":
+            args.append("--yes")
+        return args
 
 @dataclass(frozen=True)
 class Outcome:
-    command: str
-    version: str
     code: int
-    result: dict
-    @property
-    def ok(self):
-        return self.code == 0 and self.result.get("ok") is True
+    result: dict | None
+    native: bool = False
     @property
     def data(self):
-        return self.result["data"]
-    def require(self):
-        if not self.ok:
-            raise EwrError(f"{self.result.get('error_code') or 'error'}: {self.result.get('error') or 'Sin detalle'}")
-        return self
-
-def parse_targets(data):
-    out = []
-    for row in data.get("interfaces") or []:
-        n, p = row.get("index"), row.get("path")
-        if type(n) is int and n > 0 and isinstance(p, str) and p:
-            out.append(Target("USB", p, row.get("model_match") or "", row.get("device_id") or "", n))
-    for row in data.get("network_printers") or []:
-        try:
-            address = str(ipaddress.IPv4Address(row.get("address")))
-        except (ValueError, TypeError):
-            continue
-        out.append(Target("RED", address, row.get("model_match") or "", row.get("device_id") or ""))
-    return out
-
-def command_flags(command, target=None, *, authorized=False, backup=None, dry=False):
-    if command == "list":
-        if target is not None:
-            raise EwrError("La detección no usa una selección.")
-        return ["--list", "--json", "--no-update"]
-    if target is None:
-        raise EwrError("Seleccione una impresora.")
-    if command in ("status", "info", "dry-run"):
-        flags = ["--" + command]
-    elif command == "reset":
-        if not authorized:
-            raise EwrError("Reset no autorizado.")
-        flags = ["--yes"]
-    elif command == "restore":
-        if not backup or (not dry and not authorized):
-            raise EwrError("Restauración no autorizada o sin respaldo.")
-        flags = ["--restore", str(Path(backup).resolve()), "--dry-run" if dry else "--yes"]
-    elif command in MAINTENANCE:
-        if not authorized:
-            raise EwrError("Mantenimiento no autorizado.")
-        flags = MAINTENANCE[command] + ["--yes"]
-    else:
-        raise EwrError("Comando no permitido.")
-    return flags + ["--json", "--no-update"] + target.args()
-
-def check_outcome(command, code, hello, result):
-    if not hello or not result:
-        raise EwrError("Salida EWR incompleta: falta hello o result.")
-    if hello.get("command") != command or result.get("command") != command:
-        raise EwrError("EWR respondió a un comando diferente.")
-    if hello.get("ewr") != VERSION:
-        raise EwrError(f"Se requiere EWR {VERSION}; se recibió {hello.get('ewr')}.")
-    if type(result.get("exit")) is not int or result["exit"] != code or type(result.get("ok")) is not bool or result["ok"] != (code == 0) or not isinstance(result.get("data"), dict):
-        raise EwrError("Resultado EWR incoherente.")
-    return Outcome(command, VERSION, code, result)
-
-def writes(data):
-    result = []
-    rows = data.get("planned_writes")
-    if not isinstance(rows, list) or not rows:
-        raise EwrError("No existe un plan explícito de escritura compatible.")
-    for row in rows:
-        a, v = row.get("address"), row.get("value")
-        if type(a) is not int or a < 0 or type(v) is not int or not 0 <= v <= 255:
-            raise EwrError("Plan de escritura inválido.")
-        result.append((a, v))
-    if len({a for a, _ in result}) != len(result):
-        raise EwrError("Plan con direcciones repetidas.")
-    return tuple(result)
-
-def load_backup(path):
-    try:
-        raw = Path(path).read_bytes()
-        obj = json.loads(raw)
-        if not isinstance(obj, dict) or obj.get("format") != "ewr-backup" or obj.get("version") != 1 or obj.get("complete") is not True or obj.get("target") not in ("waste", "restore"):
-            raise ValueError("No es un respaldo EWR completo de almohadillas.")
-        serial = (obj.get("printer") or {}).get("serial")
-        if not isinstance(serial, str) or not serial.strip() or not obj.get("model"):
-            raise ValueError("El respaldo no identifica inequívocamente la unidad.")
-        writes({"planned_writes": obj.get("bytes")})
-        return obj, hashlib.sha256(raw).hexdigest()
-    except (OSError, ValueError, TypeError, AttributeError) as exc:
-        raise EwrError(f"Respaldo rechazado: {exc}") from exc
-
-@dataclass(frozen=True)
-class Plan:
-    target: Target
-    serial: str
-    db: str
-    pairs: tuple
-    data: dict
-    source: str = ""
-    source_hash: str = ""
+        return (self.result or {}).get("data") or {}
     @property
-    def fingerprint(self):
-        return (self.target.identity, self.serial, self.db, self.pairs, self.source, self.source_hash)
-
-def verified_write(outcome, target="waste"):
-    d = outcome.data
-    w, v, b = d.get("writes") or {}, d.get("verification") or {}, d.get("backup") or {}
-    total = w.get("total")
-    if not (outcome.ok and d.get("phase") == "done" and d.get("target") == target and d.get("overrides") == [] and type(total) is int and total >= 0):
-        return False
-    if target == "restore" and total == 0:
-        return w.get("verified") == 0
-    return (total > 0 and w.get("verified") == total and v.get("ran") is True and v.get("mismatches") == 0 and v.get("unread") == 0 and b.get("complete") is True and bool(b.get("file")))
-
-def verified_maintenance(outcome):
-    d = outcome.data
-    return outcome.ok and d.get("phase") == "done" and d.get("action") == outcome.command and d.get("sent") is True and d.get("started") is True and d.get("overrides") == []
+    def ok(self):
+        # A text-mode exit is displayed as an exit code, not an inferred result.
+        return self.result is not None and self.result.get("ok") is True and self.code == 0
+    @property
+    def error(self):
+        r = self.result or {}
+        return " | ".join(str(r[k]) for k in ("error_code", "error") if r.get(k))
 
 class Ewr:
     def __init__(self, folder):
         self.folder = Path(folder).resolve()
         self.lock = threading.Lock()
+        self.input_lock = threading.Lock()
+        self.process = None
+        self.request = None
 
     def check_files(self):
         for name in ("ewr.exe", "database.json"):
             p = self.folder / name
             if not p.is_file() or not p.stat().st_size:
-                raise EwrError(f"Falta {p}. Extraiga todo el ZIP, incluida engine.")
-    def run(self, command, emit, target=None, *, authorized=False, backup=None, dry=False):
+                raise EwrError(f"Falta {p}. Extraiga el ZIP completo.")
+
+    def run(self, request, emit):
         self.check_files()
-        flags = command_flags(command, target, authorized=authorized, backup=backup, dry=dry)
+        flags = request.flags()
         if not self.lock.acquire(blocking=False):
-            raise EwrError("Ya hay una operación activa.")
+            raise EwrError("Ya existe una ejecución de EWR.")
         try:
-            return self._run(command, flags, emit)
+            argv = [str(self.folder / "ewr.exe"), *flags]
+            emit("log", subprocess.list2cmdline(argv))
+            result = None
+            hello = None
+            sequence = -1
+            issues = []
+            with subprocess.Popen(argv, cwd=self.folder, shell=False,
+                                  stdin=subprocess.PIPE if request.interactive else subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                                  env=dict(os.environ, NO_COLOR="1")) as proc:
+                with self.input_lock:
+                    self.process, self.request = proc, request
+
+                def text_stream(stream, tag):
+                    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+                    try:
+                        while True:
+                            raw = stream.read1(4096)
+                            if not raw:
+                                break
+                            s = decoder.decode(raw)
+                            if s:
+                                emit("text", (tag, s))
+                        tail = decoder.decode(b"", final=True)
+                        if tail:
+                            emit("text", (tag, tail))
+                    except Exception as exc:
+                        issues.append(f"{tag}: {exc}")
+
+                def json_stream():
+                    nonlocal result, hello, sequence
+                    try:
+                        for raw in proc.stdout:
+                            line = raw.decode("utf-8", "replace").rstrip("\r\n")
+                            if not line:
+                                continue
+                            emit("raw", line)
+                            try:
+                                m = json.loads(line)
+                                if not isinstance(m, dict) or m.get("v") != 1 or type(m.get("seq")) is not int or m["seq"] != sequence + 1 or result is not None:
+                                    raise ValueError("contrato JSON Lines o secuencia inválidos")
+                                sequence = m["seq"]
+                                if m.get("type") == "hello" and sequence == 0:
+                                    hello = m
+                                elif m.get("type") == "event":
+                                    emit("event", m)
+                                elif m.get("type") == "result":
+                                    result = m
+                            except (ValueError, TypeError) as exc:
+                                issues.append(str(exc))
+                    except Exception as exc:
+                        issues.append(str(exc))
+
+                readers = [
+                    threading.Thread(target=text_stream, args=(proc.stderr, "stderr")),
+                    threading.Thread(target=text_stream, args=(proc.stdout, "stdout")) if request.interactive else threading.Thread(target=json_stream)
+                ]
+                for t in readers:
+                    t.start()
+                code = proc.wait()
+                for t in readers:
+                    t.join()
+                with self.input_lock:
+                    self.process, self.request = None, None
+            emit("log", f"EWR: código de salida {code}")
+            if request.interactive:
+                if issues:
+                    emit("log", "Lectura de salida incompleta: " + "; ".join(issues))
+                return Outcome(code, None, True)
+            if issues or hello is None or result is None:
+                if result is not None:
+                    emit("log", json.dumps(result, ensure_ascii=False))
+                raise EwrError("No se recibió un resultado JSON íntegro: " + ("; ".join(issues) or "falta hello/result") + f". Código de salida: {code}. Consulte la salida original.")
+            if result.get("exit") != code or type(result.get("ok")) is not bool or not isinstance(result.get("data"), dict) or hello.get("command") != result.get("command"):
+                raise EwrError(f"El resultado JSON y el proceso no coinciden. Código de salida: {code}. Consulte el registro.")
+            if hello.get("ewr") != VERSION:
+                emit("log", f"Versión del motor: {hello.get('ewr')}; frontend documentado para {VERSION}.")
+            return Outcome(code, result)
         finally:
+            with self.input_lock:
+                self.process, self.request = None, None
             self.lock.release()
-    def _run(self, command, flags, emit):
-        argv = [str(self.folder / "ewr.exe"), *flags]
-        emit("log", subprocess.list2cmdline(argv))
-        state = {"seq": -1, "hello": None, "result": None}
-        errors = []
-        with subprocess.Popen(argv, cwd=self.folder, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=False,
-                              env=dict(os.environ, NO_COLOR="1"),
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
-            def stdout():
-                try:
-                    for raw in proc.stdout:
-                        line = raw.decode("utf-8", "replace").strip()
-                        if not line:
-                            continue
-                        try:
-                            m = json.loads(line)
-                            if not isinstance(m, dict) or m.get("v") != 1 or type(m.get("seq")) is not int or m["seq"] != state["seq"] + 1 or state["result"] is not None:
-                                raise ValueError("secuencia o contrato inválido")
-                            state["seq"] = m["seq"]
-                            kind = m.get("type")
-                            if state["seq"] == 0 and kind != "hello":
-                                raise ValueError("falta hello inicial")
-                            if kind == "hello":
-                                if state["seq"] != 0:
-                                    raise ValueError("hello duplicado")
-                                state["hello"] = m
-                                emit("log", f"EWR {m.get('ewr')} | {m.get('command')}")
-                            elif kind == "event":
-                                emit("event", m)
-                            elif kind == "result":
-                                state["result"] = m
-                        except (ValueError, TypeError) as exc:
-                            errors.append(str(exc))
-                            emit("log", "[JSON inválido] " + line[:500])
-                except Exception as exc:
-                    errors.append(str(exc))
-            def stderr():
-                try:
-                    for raw in proc.stderr:
-                        emit("log", "[EWR] " + raw.decode("utf-8", "replace").rstrip())
-                except Exception as exc:
-                    emit("log", "[stderr] " + str(exc))
-            threads = [threading.Thread(target=stdout), threading.Thread(target=stderr)]
-            for t in threads:
-                t.start()
-            code = proc.wait()
-            for t in threads:
-                t.join()
-        if errors:
-            raise EwrError("Salida incompleta; no se confirma el resultado: " + errors[0])
-        out = check_outcome(command, code, state["hello"], state["result"])
-        emit("log", "Resultado: " + json.dumps(out.result, ensure_ascii=False))
-        return out
 
-    def discover(self, emit):
-        out = self.run("list", emit)
-        if not out.ok and out.result.get("error_code") == "device_not_found":
-            return []
-        return parse_targets(out.require().data)
+    def send(self, text):
+        with self.input_lock:
+            p = self.process
+            if not p or not p.stdin or p.poll() is not None:
+                raise EwrError("EWR no está esperando entrada en modo interactivo.")
+            p.stdin.write((text + "\n").encode("utf-8"))
+            p.stdin.flush()
 
-    def manual(self, ip, emit):
-        t = Target("IP", str(ipaddress.IPv4Address(ip)), "")
-        d = self.run("status", emit, t).require().data
-        model = d.get("detected_model")
-        if not model or d.get("model") != model or not isinstance(d.get("printer"), dict):
-            raise EwrError("No se pudo identificar una Epson compatible en esa IP.")
-        t = Target("IP", t.locator, model)
-        serial = self.serial(t, d, emit)
-        return Target("IP", t.locator, model, serial=serial)
-
-    def refresh(self, target, emit):
-        if target.transport == "IP":
-            fresh = self.manual(target.locator, emit)
-            if fresh.identity != target.identity:
-                raise EwrError("La identidad de la IP cambió; vuelva a conectar.")
-            return fresh
-        hits = [t for t in self.discover(emit) if t.identity == target.identity]
-        if len(hits) != 1:
-            raise EwrError("La impresora cambió o no responde; vuelva a detectar.")
-        return hits[0]
-
-    def serial(self, target, status, emit):
-        serial = (status.get("printer") or {}).get("serial")
-        if serial:
-            return str(serial)
-        out = self.run("info", emit, target)
-        return str(out.data.get("serial") or "") if out.ok and out.data.get("model") == target.model else ""
-
-    def status(self, target, emit):
-        t = self.refresh(target, emit)
-        status = self.run("status", emit, t).require().data
-        if not status.get("detected_model") or (t.model and status.get("detected_model") != t.model):
-            raise EwrError("La lectura no confirma el modelo seleccionado.")
-        info = self.run("info", emit, t)
-        if not info.ok:
-            emit("log", "Información técnica no disponible: " + str(info.result.get("error")))
-        return status, info.data if info.ok and info.data.get("model") == status.get("model") else {}
-
-    def prepare(self, target, emit, source=""):
-        t = self.refresh(target, emit)
-        if not t.model or not (t.device_id or t.serial):
-            raise EwrError("No hay identidad y modelo confirmados para escribir.")
-        db = digest(self.folder / "database.json")
-        if source:
-            obj, source_hash = load_backup(source)
-            if obj["model"] != t.model:
-                raise EwrError("El respaldo pertenece a otro modelo.")
-            status = self.run("status", emit, t).require().data
-            if status.get("detected_model") != t.model:
-                raise EwrError("Modelo diferente.")
-            serial = self.serial(t, status, emit)
-            if not serial or serial != obj["printer"]["serial"]:
-                raise EwrError("El respaldo no corresponde a la serie de esta impresora.")
-            data = self.run("restore", emit, t, backup=source, dry=True).require().data
-            if data.get("model") != t.model or (data.get("printer") or {}).get("truncated") is True:
-                raise EwrError("Lectura de restauración incompleta.")
-            if digest(source) != source_hash:
-                raise EwrError("El archivo de respaldo cambió.")
-        else:
-            data = self.run("dry-run", emit, t).require().data
-            if data.get("model") != t.model or data.get("detected_model") != t.model or not isinstance(data.get("printer"), dict) or data["printer"].get("truncated") is True:
-                raise EwrError("No se confirmó el modelo en la simulación.")
-            serial = self.serial(t, data, emit)
-            source_hash = ""
-        if t.serial and t.serial != serial:
-            raise EwrError("La serie cambió.")
-        if digest(self.folder / "database.json") != db:
-            raise EwrError("La base de datos cambió; repita la simulación.")
-        return Plan(t, serial, db, writes(data), data, source, source_hash)
-
-    def execute(self, plan, emit):
-        fresh = self.prepare(plan.target, emit, plan.source)
-        if fresh.fingerprint != plan.fingerprint:
-            raise EwrError("El plan, respaldo o identidad cambió. No se escribió.")
-        if plan.source:
-            return self.run("restore", emit, fresh.target, authorized=True, backup=plan.source)
-        return self.run("reset", emit, fresh.target, authorized=True)
-
-    def maintain(self, target, action, emit):
-        if action not in MAINTENANCE:
-            raise EwrError("Acción de mantenimiento inválida.")
-        t = self.refresh(target, emit)
-        if not t.model or not (t.device_id or t.serial):
-            raise EwrError("Identidad de impresora no confirmada.")
-        d = self.run("status", emit, t).require().data
-        if d.get("detected_model") != t.model or not isinstance(d.get("printer"), dict) or d["printer"].get("truncated") is True:
-            raise EwrError("Estado o modelo no confirmado.")
-        return self.run(action, emit, t, authorized=True)
+    def stop_read(self):
+        with self.input_lock:
+            if not self.process or not self.request or not self.request.can_stop:
+                raise EwrError("Solo se permite detener la búsqueda de claves de lectura.")
+            self.process.terminate()
