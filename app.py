@@ -15,94 +15,79 @@ import time
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
 from backend import Ewr, EwrError, Request, Target, parse_targets, MODES
+import ui
+from ui import RoundedSurface, RoundedButton, RoundedField, RoundedProgress, Badge, rounded
 
 BASE = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 ASSETS = Path(getattr(sys, "_MEIPASS", BASE)) / "assets"
-# A small, native Tk UI: no webview, GPU effects, or extra dependencies.
-BG = "#09090B"
-PANEL = "#111114"
-SURFACE = "#18181B"
-LINE = "#28282D"
-WHITE = "#FAFAFA"
-MUTED = "#A1A1AA"
-DIM = "#71717A"
-FONT, MONO = "Segoe UI", "Consolas"
+# Native Tk widgets and event-driven canvas surfaces; no web runtime.
+BG, PANEL, SURFACE, LINE = ui.BG, ui.PANEL, ui.SURFACE, ui.LINE
+WHITE, MUTED, DIM = ui.WHITE, ui.MUTED, ui.DIM
+FONT, MONO = ui.FONT, ui.MONO
 
 def val(x):
     return "—" if x is None or x == "" else str(x)
 
 def label(parent, text="", **kwargs):
-    args = dict(bg=parent.cget("bg"), fg=WHITE, font=(FONT, 10), anchor="w", justify="left", bd=0)
+    args = dict(bg=ui.background(parent), fg=WHITE, font=(FONT, 10),
+                anchor="w", justify="left", bd=0)
     args.update(kwargs)
     return tk.Label(parent, text=text, **args)
 
-def card(parent):
-    return tk.Frame(parent, bg=PANEL, highlightbackground=LINE, highlightthickness=1, bd=0)
+def card(parent, **kwargs):
+    return RoundedSurface(parent, **kwargs)
 
 def button(parent, text, action, primary=False, risk=False, small=False):
-    style = "Primary.TButton" if primary else "Risk.TButton" if risk else "Quiet.TButton" if small else "TButton"
-    return ttk.Button(parent, text=text, command=action, style=style, cursor="hand2")
+    variant = "primary" if primary else "risk" if risk else "quiet" if small else "secondary"
+    return RoundedButton(parent, text, action, variant, small)
 
 def separator(parent):
     return tk.Frame(parent, height=1, bg=LINE, bd=0)
 
 def entry(parent, **kwargs):
-    return tk.Entry(parent, bg=BG, fg=WHITE, insertbackground=WHITE, disabledbackground=PANEL,
-                    disabledforeground=DIM, selectbackground="#3F3F46", selectforeground=WHITE,
-                    relief="flat", bd=0, highlightthickness=1, highlightbackground=LINE,
-                    highlightcolor=MUTED, font=(MONO, 10), **kwargs)
+    return RoundedField(parent, **kwargs)
 
 def configure_styles(root):
+    global FONT, MONO
+    FONT, MONO = ui.choose_fonts(root)
     style = ttk.Style(root)
     style.theme_use("clam")
     style.configure(".", font=(FONT, 10), background=PANEL, foreground=WHITE,
                     bordercolor=LINE, lightcolor=PANEL, darkcolor=PANEL, troughcolor=BG)
-    for name, bg, fg, hover, down, border, padding in (
-        ("TButton", SURFACE, WHITE, "#242429", "#303036", LINE, (11, 7)),
-        ("Primary.TButton", WHITE, BG, "#E4E4E7", "#CFCFD4", WHITE, (12, 8)),
-        ("Risk.TButton", PANEL, WHITE, "#27272A", "#34343A", "#52525B", (11, 7)),
-        ("Quiet.TButton", PANEL, MUTED, SURFACE, "#27272A", LINE, (9, 5)),
-    ):
-        style.configure(name, background=bg, foreground=fg, bordercolor=border,
-                        lightcolor=bg, darkcolor=bg, focuscolor="#77777F",
-                        borderwidth=1, relief="flat", padding=padding,
-                        font=(FONT, 10, "bold") if name == "Primary.TButton" else (FONT, 9))
-        style.map(name,
-                  background=[("disabled", PANEL), ("pressed", down), ("active", hover)],
-                  foreground=[("disabled", DIM)],
-                  bordercolor=[("disabled", LINE), ("focus", "#A1A1AA"), ("active", "#52525B")],
-                  lightcolor=[("disabled", PANEL), ("pressed", down), ("active", hover)],
-                  darkcolor=[("disabled", PANEL), ("pressed", down), ("active", hover)])
-    style.configure("TCombobox", fieldbackground=BG, background=SURFACE, foreground=WHITE,
-                    arrowcolor=MUTED, padding=(9, 7), borderwidth=1, relief="flat")
-    style.map("TCombobox", fieldbackground=[("disabled", PANEL), ("readonly", BG)],
+    # The native combobox lives inside our rounded outline, so its own field
+    # is flat and the system keeps keyboard, selection and popup behavior.
+    style.configure("Flat.TCombobox", background=BG, fieldbackground=BG,
+                    foreground=WHITE, arrowcolor=MUTED, bordercolor=BG,
+                    lightcolor=BG, darkcolor=BG, padding=(4, 4), borderwidth=0,
+                    relief="flat", arrowsize=12)
+    style.map("Flat.TCombobox",
+              background=[("active", BG), ("disabled", BG)],
+              fieldbackground=[("disabled", BG), ("readonly", BG)],
               foreground=[("disabled", DIM), ("readonly", WHITE)],
-              selectbackground=[("readonly", BG)], selectforeground=[("readonly", WHITE)],
-              bordercolor=[("focus", "#A1A1AA")])
+              selectbackground=[("readonly", BG)], selectforeground=[("readonly", WHITE)])
     root.option_add("*TCombobox*Listbox.background", SURFACE)
     root.option_add("*TCombobox*Listbox.foreground", WHITE)
     root.option_add("*TCombobox*Listbox.selectBackground", "#3F3F46")
     root.option_add("*TCombobox*Listbox.selectForeground", WHITE)
     root.option_add("*TCombobox*Listbox.font", (FONT, 10))
-    style.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=WHITE,
-                    borderwidth=0, relief="flat", rowheight=28, font=(MONO, 10))
+    style.configure("Treeview", background=PANEL, fieldbackground=PANEL,
+                    foreground=WHITE, borderwidth=0, relief="flat",
+                    rowheight=max(29, ui.tkfont.Font(root=root, family=MONO, size=10).metrics("linespace")+10),
+                    font=(MONO, 10))
     style.configure("Treeview.Heading", background=SURFACE, foreground=MUTED,
-                    borderwidth=0, relief="flat", padding=(6, 6), font=(FONT, 9, "bold"))
+                    borderwidth=0, relief="flat", padding=(7, 7), font=(FONT, 9, "bold"))
     style.map("Treeview", background=[("selected", "#323238")], foreground=[("selected", WHITE)])
     style.map("Treeview.Heading", background=[("active", SURFACE)])
-    style.configure("Vertical.TScrollbar", background="#333338", troughcolor=PANEL,
-                    bordercolor=PANEL, lightcolor="#333338", darkcolor="#333338",
-                    arrowcolor=DIM, borderwidth=0, width=10, arrowsize=10, relief="flat")
-    style.map("Vertical.TScrollbar", background=[("active", "#55555F"), ("pressed", "#66666F")])
-    for name, thickness in (("Meter.Horizontal.TProgressbar", 10), ("Activity.Horizontal.TProgressbar", 3)):
-        style.configure(name, background=WHITE, troughcolor="#27272A", bordercolor=PANEL,
-                        lightcolor=WHITE, darkcolor=WHITE, borderwidth=0, thickness=thickness)
-    style.configure("TCheckbutton", background=PANEL, foreground=MUTED, padding=3,
+    for orientation in ("Vertical", "Horizontal"):
+        name = orientation + ".TScrollbar"
+        style.configure(name, background="#333338", troughcolor=PANEL,
+                        bordercolor=PANEL, lightcolor="#333338", darkcolor="#333338",
+                        arrowcolor=DIM, borderwidth=0, width=9, arrowsize=9, relief="flat")
+        style.map(name, background=[("active", "#55555F"), ("pressed", "#66666F")])
+    style.configure("TCheckbutton", background=PANEL, foreground=MUTED, padding=4,
                     indicatorbackground=BG, indicatorforeground=WHITE, focuscolor=LINE)
     style.map("TCheckbutton", background=[("active", PANEL)], foreground=[("active", WHITE)],
               indicatorbackground=[("selected", "#3F3F46"), ("!selected", BG)])
-    style.configure("Header.TCheckbutton", background=BG, foreground=MUTED)
-    style.map("Header.TCheckbutton", background=[("active", BG)])
 
 def dark_titlebar(win):
     # Keep the native resize/minimize/maximize controls, but request dark chrome.
@@ -147,14 +132,15 @@ class App:
         self.log_path = Path(self.log_dir.name) / "session.log"
         self.log_file = self.log_path.open("w", encoding="utf-8", newline="\n")
         self.light_mode = tk.BooleanVar(root, value=False)
+        root._light_mode = self.light_mode
         self.technical = tk.BooleanVar(root, value=False)
         self.activity_known = None
         self.animating = False
         root.title("R / Reset  ·  Epson service utility")
         screen_w, screen_h = root.winfo_screenwidth(), root.winfo_screenheight()
-        width, height = min(1190, screen_w - 30), min(840, screen_h - 84)
+        width, height = max(1, min(1240, screen_w - 32)), max(1, min(880, screen_h - 86))
         root.geometry(f"{width}x{height}")
-        root.minsize(min(810, width), min(650, height))
+        root.minsize(min(740, width), min(540, height))
         root.configure(bg=BG)
         root.protocol("WM_DELETE_WINDOW", self.close)
         try:
@@ -176,190 +162,273 @@ class App:
 
     def set_badge(self, text):
         self.badge.set("●  " + text)
-        self.badge_label.configure(fg=WHITE if text in ("Error", "Conectado", "Buscando", "En curso") else MUTED,
-                                   highlightbackground="#52525B" if text == "Error" else LINE)
+        self.badge_label.update_status(active=text in ("Conectado", "Buscando", "En curso"), error=text == "Error")
 
     def idle_badge(self):
         self.set_badge("Conectado" if self.connected and self.selected() else "Listo")
 
-    def build(self):
-        shell = tk.Frame(self.root, bg=BG)
-        shell.pack(fill="both", expand=True, padx=20, pady=(14, 10))
-        shell.columnconfigure(0, weight=1)
-        shell.rowconfigure(2, weight=1)
+    def toggle_light(self):
+        self.light_mode.set(not self.light_mode.get())
+        self.light_button.set_text("Modo ligero: Sí" if self.light_mode.get() else "Modo ligero: No")
+        self.update_activity()
 
+    def toggle_detail(self):
+        self.technical.set(not self.technical.get())
+        self.redraw_log()
+
+    def build(self):
+        # One vertically scrollable dashboard. Nothing is squeezed into a fixed
+        # footer or clipped to make room on a short display.
+        self.viewport = tk.Canvas(self.root, bg=BG, bd=0, highlightthickness=0, width=1, height=1)
+        self.viewport.pack(side="left", fill="both", expand=True)
+        main_scroll = ttk.Scrollbar(self.root, orient="vertical", command=self.viewport.yview)
+        main_scroll.pack(side="right", fill="y")
+        self.viewport.configure(yscrollcommand=main_scroll.set)
+        shell = self.shell = tk.Frame(self.viewport, bg=BG)
+        window_id = self.viewport.create_window(20, 14, window=shell, anchor="nw")
+        shell.columnconfigure(0, weight=1)
+
+        # Brand and utilities use separate grid columns instead of competing
+        # left/right pack calls. The utilities wrap on very narrow windows.
         header = tk.Frame(shell, bg=BG)
-        header.grid(row=0, column=0, sticky="ew", pady=(0, 14))
-        logo = tk.Canvas(header, width=46, height=46, bg=BG, highlightthickness=0)
-        logo.pack(side="left")
-        # Rounded white tile and the existing geometric R, drawn once.
-        logo.create_rectangle(8, 1, 38, 45, fill=WHITE, outline=WHITE)
-        logo.create_rectangle(1, 8, 45, 38, fill=WHITE, outline=WHITE)
-        for x, y in ((1, 1), (31, 1), (1, 31), (31, 31)):
-            logo.create_oval(x, y, x+14, y+14, fill=WHITE, outline=WHITE)
-        logo.create_polygon(11,35,11,11,28,11,36,19,36,24,29,31,37,36,28,36,20,27,19,27,19,36, fill=BG)
-        logo.create_rectangle(19,17,27,22, fill=WHITE, outline=WHITE)
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 15))
+        header.columnconfigure(0, weight=1)
         brand = tk.Frame(header, bg=BG)
-        brand.pack(side="left", padx=12)
-        label(brand, "R / RESET", font=(FONT, 20, "bold")).pack(anchor="w")
-        label(brand, "Servicio y mantenimiento Epson", fg=MUTED, font=(FONT, 9)).pack(anchor="w")
+        brand.columnconfigure(1, weight=1)
+        logo = tk.Canvas(brand, width=49, height=49, bg=BG, highlightthickness=0, bd=0)
+        logo.grid(row=0, column=0, sticky="nw", padx=(0, 13))
+        rounded(logo, 1, 1, 47, 47, 10, fill=WHITE, outline=WHITE, width=1)
+        logo.create_polygon(12,36,12,12,29,12,37,20,37,25,30,32,38,37,29,37,21,28,20,28,20,37, fill=BG)
+        logo.create_rectangle(20,18,28,23, fill=WHITE, outline=WHITE)
+        identity = tk.Frame(brand, bg=BG)
+        identity.grid(row=0, column=1, sticky="ew")
+        label(identity, "R / RESET", font=(FONT, 22, "bold")).pack(anchor="w")
+        subtitle = label(identity, "Servicio Epson · EWR 1.6.2", fg=MUTED, font=(FONT, 10))
+        subtitle.pack(anchor="w")
+        tools = tk.Frame(header, bg=BG)
         self.badge = tk.StringVar(value="●  Listo")
-        self.badge_label = label(header, textvariable=self.badge, bg=PANEL, fg=MUTED,
-                                 font=(FONT, 10, "bold"), padx=12, pady=6,
-                                 highlightthickness=1, highlightbackground=LINE)
-        self.badge_label.pack(side="right")
-        ttk.Checkbutton(header, text="Modo ligero", variable=self.light_mode,
-                        command=self.update_activity, style="Header.TCheckbutton").pack(side="right", padx=(5, 12))
-        label(header, "EWR 1.6.2", fg=DIM, font=(MONO, 9)).pack(side="right", padx=(0, 8))
+        self.badge_label = Badge(tools, self.badge)
+        self.badge_label.grid(row=0, column=0, padx=(0, 8))
+        self.light_button = button(tools, "Modo ligero: No", self.toggle_light, small=True)
+        self.light_button.grid(row=0, column=1, sticky="e")
+        brand.grid(row=0, column=0, sticky="ew")
+        tools.grid(row=0, column=1, sticky="e")
 
         conn = card(shell)
-        conn.grid(row=1, column=0, sticky="ew", pady=(0, 12))
+        conn.grid(row=1, column=0, sticky="ew", pady=(0, 13))
         conn.columnconfigure(0, weight=1)
-        label(conn, "01   CONEXIÓN", fg=MUTED, font=(FONT, 9, "bold")).grid(row=0, column=0, sticky="w", padx=16, pady=(9, 2))
-        row = tk.Frame(conn, bg=PANEL)
-        row.grid(row=1, column=0, sticky="ew", padx=16, pady=(2, 12))
-        self.combo = ttk.Combobox(row, state="readonly", width=14)
+        label(conn, "01  /  CONEXIÓN", fg=MUTED, font=(FONT, 9, "bold")).grid(row=0, column=0, columnspan=2, sticky="w", padx=18, pady=(14, 5))
+        selector = tk.Frame(conn, bg=PANEL)
+        selector.columnconfigure(0, weight=1)
+        self.combo = RoundedField(selector, combo=True, state="readonly", width=15)
         self.combo.set("Seleccione una impresora")
-        self.combo.pack(side="left", fill="x", expand=True)
+        self.combo.grid(row=0, column=0, sticky="ew")
         self.combo.bind("<<ComboboxSelected>>", self.select)
-        self.detect_btn = button(row, "Detectar USB / red", self.detect, primary=True)
-        self.detect_btn.pack(side="left", padx=(8, 0))
-        self.ip_btn = button(row, "Conectar IP", self.manual)
-        self.ip_btn.pack(side="left", padx=(6, 0))
-        self.advanced_btn = button(row, "Avanzado", self.advanced)
-        self.advanced_btn.pack(side="left", padx=(6, 0))
+        selector.grid(row=1, column=0, sticky="ew", padx=(18, 10), pady=(0, 15))
+        connection_buttons = tk.Frame(conn, bg=PANEL)
+        self.detect_btn = button(connection_buttons, "Detectar USB / red", self.detect, primary=True)
+        self.detect_btn.grid(row=0, column=0, sticky="ew", padx=(0, 7))
+        self.ip_btn = button(connection_buttons, "Conectar IP", self.manual)
+        self.ip_btn.grid(row=0, column=1, sticky="ew", padx=(0, 7))
+        self.advanced_btn = button(connection_buttons, "Avanzado", self.advanced)
+        self.advanced_btn.grid(row=0, column=2, sticky="ew")
+        connection_buttons.grid(row=1, column=1, sticky="e", padx=(0, 18), pady=(0, 15))
 
-        # The center can scroll on short displays; the connection and log stay visible.
-        center = tk.Frame(shell, bg=BG)
-        center.grid(row=2, column=0, sticky="nsew")
-        center.columnconfigure(0, weight=1)
-        center.rowconfigure(0, weight=1)
-        view = tk.Canvas(center, bg=BG, highlightthickness=0, bd=0, height=1, width=1)
-        view.grid(row=0, column=0, sticky="nsew")
-        view_scroll = ttk.Scrollbar(center, orient="vertical", command=view.yview)
-        view_scroll.grid(row=0, column=1, sticky="ns", padx=(4, 0))
-        view.configure(yscrollcommand=view_scroll.set)
-        body = tk.Frame(view, bg=BG)
-        window_id = view.create_window(0, 0, window=body, anchor="nw")
-        def sync_center(_=None):
-            width = max(1, view.winfo_width())
-            height = max(1, view.winfo_height(), body.winfo_reqheight())
-            if (int(float(view.itemcget(window_id, "width"))) != width or
-                    int(float(view.itemcget(window_id, "height"))) != height):
-                view.itemconfigure(window_id, width=width, height=height)
-            view.configure(scrollregion=(0, 0, width, height))
-        view.bind("<Configure>", sync_center)
-        body.bind("<Configure>", sync_center)
-        view.bind("<MouseWheel>", lambda e: view.yview_scroll(-1 if e.delta > 0 else 1, "units"))
-        body.columnconfigure(0, weight=5, minsize=365)
-        body.columnconfigure(1, weight=4, minsize=325)
-        body.rowconfigure(0, weight=1)
+        body = tk.Frame(shell, bg=BG)
+        body.grid(row=2, column=0, sticky="ew", pady=(0, 13))
+        body.columnconfigure(0, weight=5)
+        body.columnconfigure(1, weight=4)
         status = card(body)
-        status.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        status.grid(row=0, column=0, sticky="nsew", padx=(0, 7))
         status.columnconfigure(0, weight=1)
-        status.rowconfigure(5, weight=1)
-        label(status, "02   DISPOSITIVO", fg=MUTED, font=(FONT, 9, "bold")).grid(row=0, column=0, sticky="w", padx=16, pady=(13, 2))
+        label(status, "02  /  DISPOSITIVO", fg=MUTED, font=(FONT, 9, "bold")).grid(row=0, column=0, sticky="w", padx=18, pady=(15, 3))
         self.model = tk.StringVar(value="Sin lectura")
-        label(status, textvariable=self.model, font=(FONT, 20, "bold")).grid(row=1, column=0, sticky="ew", padx=16)
+        self.model_label = label(status, textvariable=self.model, font=(FONT, 22, "bold"))
+        self.model_label.grid(row=1, column=0, sticky="ew", padx=18)
         self.details = tk.StringVar(value="Serie: —   Firmware: —   Estado: —")
         self.detail_label = label(status, textvariable=self.details, fg=MUTED, font=(MONO, 9), wraplength=380)
-        self.detail_label.grid(row=2, column=0, sticky="ew", padx=16, pady=(3, 8))
-        status.bind("<Configure>", lambda e: self.detail_label.configure(wraplength=max(220, e.width-34)))
-        separator(status).grid(row=3, column=0, sticky="ew", padx=16)
+        self.detail_label.grid(row=2, column=0, sticky="ew", padx=18, pady=(5, 13))
+        separator(status).grid(row=3, column=0, sticky="ew", padx=18)
         gauge = tk.Frame(status, bg=PANEL)
-        gauge.grid(row=4, column=0, sticky="ew", padx=16, pady=(9, 10))
+        gauge.grid(row=4, column=0, sticky="ew", padx=18, pady=(12, 15))
         gauge.columnconfigure(1, weight=1)
         self.pct_value = tk.StringVar(value="—")
-        label(gauge, textvariable=self.pct_value, font=(MONO, 26, "bold")).grid(row=0, column=0, rowspan=2, sticky="w", padx=(0, 14))
+        label(gauge, textvariable=self.pct_value, font=(MONO, 29, "bold")).grid(row=0, column=0, rowspan=2, sticky="w", padx=(0, 14))
         self.max_pct = tk.StringVar(value="Ocupación máxima · sin lectura")
-        label(gauge, textvariable=self.max_pct, fg=MUTED, font=(FONT, 9)).grid(row=0, column=1, sticky="w")
-        self.meter = ttk.Progressbar(gauge, maximum=100, style="Meter.Horizontal.TProgressbar")
-        self.meter.grid(row=1, column=1, sticky="ew", pady=(3, 1))
-        table_area = tk.Frame(status, bg=PANEL)
-        table_area.grid(row=5, column=0, sticky="nsew", padx=16, pady=(0, 14))
+        self.gauge_label = label(gauge, textvariable=self.max_pct, fg=MUTED, font=(FONT, 10), wraplength=265)
+        self.gauge_label.grid(row=0, column=1, sticky="ew")
+        self.meter = RoundedProgress(gauge, maximum=100, thickness=10)
+        self.meter.grid(row=1, column=1, sticky="ew", pady=(5, 3))
+
+        table_area = card(status, fill=PANEL, outline=LINE, radius=8)
+        table_area.grid(row=5, column=0, sticky="nsew", padx=18, pady=(0, 18))
+        table_area.columnconfigure(0, weight=1)
+        table_area.rowconfigure(0, weight=1)
+        status.rowconfigure(5, weight=1)
         self.table = ttk.Treeview(table_area, columns=("name", "used", "limit", "pct"), show="headings", height=4)
-        for name, caption, width in (("name","CONTADOR",150),("used","VALOR",65),("limit","LÍMITE",65),("pct","USO / EST.",65)):
+        for name, caption, width, minimum in (("name","CONTADOR",164,130),("used","VALOR",65,54),("limit","LÍMITE",65,54),("pct","USO / EST.",86,75)):
             self.table.heading(name, text=caption)
-            self.table.column(name, width=width, minwidth=45, stretch=name=="name", anchor="w" if name=="name" else "e")
+            self.table.column(name, width=width, minwidth=minimum, stretch=name=="name", anchor="w" if name=="name" else "e")
         self.table.tag_configure("even", background=PANEL)
-        self.table.tag_configure("odd", background="#161619")
-        bar = ttk.Scrollbar(table_area, command=self.table.yview)
-        self.table.configure(yscrollcommand=bar.set)
-        self.table.pack(side="left", fill="both", expand=True)
-        bar.pack(side="right", fill="y")
+        self.table.tag_configure("odd", background="#18181B")
+        bar = ttk.Scrollbar(table_area, orient="vertical", command=self.table.yview)
+        hbar = ttk.Scrollbar(table_area, orient="horizontal", command=self.table.xview)
+        self.table.configure(yscrollcommand=bar.set, xscrollcommand=hbar.set)
+        self.table.grid(row=0, column=0, sticky="nsew", padx=(5, 0), pady=(5, 0))
+        bar.grid(row=0, column=1, sticky="ns", padx=(2, 5), pady=(5, 0))
+        hbar.grid(row=1, column=0, sticky="ew", padx=(5, 0), pady=(2, 5))
         self.table.insert("", "end", values=("Sin datos de EWR", "—", "—", "—"), tags=("even",))
 
         actions = card(body)
-        actions.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        actions.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
         actions.columnconfigure(0, weight=1)
-        label(actions, "03   ACCIONES", fg=MUTED, font=(FONT, 9, "bold")).grid(row=0, column=0, sticky="w", padx=16, pady=(13, 6))
+        label(actions, "03  /  ACCIONES", fg=MUTED, font=(FONT, 9, "bold")).grid(row=0, column=0, sticky="w", padx=18, pady=(15, 8))
         controls = tk.Frame(actions, bg=PANEL)
-        controls.grid(row=1, column=0, sticky="nsew", padx=16)
+        controls.grid(row=1, column=0, sticky="ew", padx=18)
         controls.columnconfigure(0, weight=1, uniform="action")
         controls.columnconfigure(1, weight=1, uniform="action")
         def act(row, col, text, fn, primary=False, risk=False, span=1):
             b = button(controls, text, fn, primary=primary, risk=risk)
-            b.grid(row=row, column=col, columnspan=span, sticky="ew", padx=(0 if col==0 else 4, 0 if col==1 or span==2 else 4), pady=3)
+            b.grid(row=row, column=col, columnspan=span, sticky="ew",
+                   padx=(0 if col==0 else 4, 0 if col==1 or span==2 else 4), pady=3)
             self.buttons.append(b)
         act(0, 0, "Consultar estado e información", self.read, primary=True, span=2)
-        label(controls, "ALMOHADILLAS Y RESPALDOS", fg=MUTED, font=(FONT, 9, "bold")).grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 2))
+        label(controls, "Almohadillas y respaldos", fg=MUTED, font=(FONT, 10, "bold")).grid(row=1, column=0, columnspan=2, sticky="w", pady=(12, 4))
         act(2, 0, "Simular reset", lambda: self.prepare(False))
         act(2, 1, "Restablecer", lambda: self.prepare(True), risk=True)
         act(3, 0, "Restaurar respaldo / dump", self.restore, span=2)
-        separator(controls).grid(row=4, column=0, columnspan=2, sticky="ew", pady=(7, 5))
-        label(controls, "MANTENIMIENTO", fg=MUTED, font=(FONT, 9, "bold")).grid(row=5, column=0, columnspan=2, sticky="w")
+        separator(controls).grid(row=4, column=0, columnspan=2, sticky="ew", pady=(11, 9))
+        label(controls, "Mantenimiento de cabezales", fg=MUTED, font=(FONT, 10, "bold")).grid(row=5, column=0, columnspan=2, sticky="w", pady=(0, 4))
         act(6, 0, "Prueba inyectores", lambda: self.advanced("nozzle-check"))
         act(6, 1, "Limpiar cabezal", lambda: self.advanced("head-clean"))
-        act(7, 0, "Power Cleaning  ·  Alto consumo", lambda: self.advanced("power-clean"), risk=True, span=2)
-        warning = label(actions, "Antes del reset, realice el mantenimiento físico de las almohadillas.",
-                        fg=MUTED, font=(FONT, 9), wraplength=280)
-        warning.grid(row=2, column=0, sticky="ew", padx=16, pady=(6, 9))
-        actions.bind("<Configure>", lambda e: warning.configure(wraplength=max(210, e.width-34)))
+        act(7, 0, "Power Cleaning · Alto consumo", lambda: self.advanced("power-clean"), risk=True, span=2)
+        self.action_hint = tk.StringVar(value="Seleccione una impresora para habilitar las acciones.")
+        self.warning = label(actions, textvariable=self.action_hint, fg=MUTED, font=(FONT, 9), wraplength=310)
+        self.warning.grid(row=2, column=0, sticky="ew", padx=18, pady=(9, 15))
 
         logs = card(shell)
-        logs.grid(row=3, column=0, sticky="ew", pady=(12, 0))
+        logs.grid(row=3, column=0, sticky="ew")
         top = tk.Frame(logs, bg=PANEL)
-        top.pack(fill="x", padx=12, pady=(6, 4))
-        label(top, "04   REGISTRO EN VIVO", fg=MUTED, font=(FONT, 9, "bold")).pack(side="left")
-        self.export_btn = button(top, "Exportar completo", self.export, small=True)
-        self.export_btn.pack(side="right")
-        ttk.Checkbutton(top, text="Detalle técnico / JSON", variable=self.technical,
-                        command=self.redraw_log).pack(side="right", padx=(0, 10))
-        lf = tk.Frame(logs, bg=BG, highlightbackground=LINE, highlightthickness=1)
-        lf.pack(fill="both", expand=True, padx=12)
-        self.console = tk.Text(lf, height=3 if self.root.winfo_screenheight() < 720 else 4 if self.root.winfo_screenheight() < 800 else 6, wrap="word",
-                               bg=BG, fg=WHITE, font=(MONO, 9), state="disabled", relief="flat",
-                               bd=0, padx=9, pady=5, spacing1=1, spacing3=1,
-                               selectbackground="#3F3F46", selectforeground=WHITE)
+        top.pack(fill="x", padx=16, pady=(12, 9))
+        top.columnconfigure(0, weight=1)
+        log_title = label(top, "04  /  REGISTRO EN VIVO", fg=MUTED, font=(FONT, 9, "bold"))
+        log_title.grid(row=0, column=0, sticky="w")
+        log_tools = tk.Frame(top, bg=PANEL)
+        self.detail_button = button(log_tools, "Detalle JSON: No", self.toggle_detail, small=True)
+        self.detail_button.grid(row=0, column=0, padx=(0, 7))
+        self.export_btn = button(log_tools, "Exportar completo", self.export, small=True)
+        self.export_btn.grid(row=0, column=1)
+        log_tools.grid(row=0, column=1, sticky="e")
+        lf = card(logs, fill=BG, outline=LINE, radius=8)
+        lf.pack(fill="both", expand=True, padx=16)
+        self.console = tk.Text(lf, height=4 if self.root.winfo_screenheight() < 800 else 5,
+                               wrap="word", bg=BG, fg=WHITE, font=(MONO, 9),
+                               state="disabled", relief="flat", bd=0, padx=7, pady=4,
+                               spacing1=2, spacing3=1, selectbackground="#3F3F46", selectforeground=WHITE)
         self.console.tag_configure("meta", foreground=MUTED)
         self.console.tag_configure("raw", foreground=MUTED)
         self.console.tag_configure("event", foreground=WHITE)
         self.console.tag_configure("error", foreground=WHITE, background="#27272A")
         scroll = ttk.Scrollbar(lf, command=self.console.yview)
         self.console.configure(yscrollcommand=scroll.set)
-        self.console.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
+        self.console.pack(side="left", fill="both", expand=True, padx=(5, 0), pady=5)
+        scroll.pack(side="right", fill="y", padx=(2, 5), pady=5)
         self.native_row = tk.Frame(logs, bg=PANEL)
-        label(self.native_row, "Entrada EWR:", fg=MUTED).pack(side="left")
+        self.native_row.columnconfigure(1, weight=1)
+        label(self.native_row, "Entrada EWR:", fg=MUTED).grid(row=0, column=0, sticky="w", padx=(0, 6))
         self.native_input = entry(self.native_row)
-        self.native_input.pack(side="left", fill="x", expand=True, padx=6, ipady=5)
+        self.native_input.grid(row=0, column=1, sticky="ew", padx=(0, 6))
         self.native_input.bind("<Return>", lambda _: self.send_native())
         self.send_btn = button(self.native_row, "Enviar", self.send_native, small=True)
-        self.send_btn.pack(side="left")
+        self.send_btn.grid(row=0, column=2)
         self.stop_btn = button(self.native_row, "Detener búsqueda", self.stop_search, small=True)
-        self.stop_btn.pack(side="left", padx=(5, 0))
-        self.progress = ttk.Progressbar(logs, mode="determinate", maximum=100, style="Activity.Horizontal.TProgressbar")
-        self.progress.pack(fill="x", padx=12, pady=(7, 3))
+        self.stop_btn.grid(row=0, column=3, padx=(6, 0))
+        self.progress = RoundedProgress(logs, maximum=100, thickness=4)
+        self.progress.pack(fill="x", padx=16, pady=(11, 6))
         self.banner = tk.StringVar(value="Listo · sin operación activa")
-        self.banner_label = label(logs, textvariable=self.banner, fg=MUTED, font=(FONT, 9), wraplength=790)
-        self.banner_label.pack(fill="x", padx=12, pady=(0, 6))
-        logs.bind("<Configure>", lambda e: self.banner_label.configure(wraplength=max(250, e.width-26)))
+        self.banner_label = label(logs, textvariable=self.banner, fg=MUTED, font=(FONT, 9), wraplength=760)
+        self.banner_label.pack(fill="x", padx=16, pady=(0, 12))
 
         footer = tk.Frame(shell, bg=BG)
-        footer.grid(row=4, column=0, sticky="ew", pady=(7, 0))
-        label(footer, "R / Reset  ·  Interfaz independiente", fg=DIM, font=(FONT, 9)).pack(side="left")
-        button(footer, "Carpeta de respaldos", self.open_backups, small=True).pack(side="right")
-        label(footer, "EWR original  /  Windows x64", fg=DIM, font=(MONO, 9)).pack(side="right", padx=12)
+        footer.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        footer.columnconfigure(0, weight=1)
+        footer_text = label(footer, "R / Reset · Interfaz independiente de Epson", fg=DIM, font=(FONT, 9))
+        footer_text.grid(row=0, column=0, sticky="w")
+        self.backup_btn = button(footer, "Carpeta de respaldos", self.open_backups, small=True)
+        self.backup_btn.grid(row=0, column=1, sticky="e", padx=(8, 0))
+
+        self.layout_probe = (brand, self.badge_label, self.light_button, self.combo,
+                             self.detect_btn, self.ip_btn, self.advanced_btn,
+                             *self.buttons, self.detail_button, self.export_btn, self.backup_btn)
+        layout_mode = {"width": None, "columns": None, "connection": None, "header": None, "logs": None}
+        scale = max(1.0, float(self.root.tk.call("tk", "scaling")) / 1.3333)
+        def wrap(widget, pixels):
+            pixels = max(70, int(pixels))
+            if int(widget.cget("wraplength")) != pixels:
+                widget.configure(wraplength=pixels)
+        def responsive(_=None):
+            vw = self.viewport.winfo_width()
+            if vw < 60:
+                return
+            margin = 22 if vw >= 1000 else 13
+            width = max(1, vw - margin*2)
+            if layout_mode["width"] != width:
+                layout_mode["width"] = width
+                self.viewport.coords(window_id, margin, 14)
+                self.viewport.itemconfigure(window_id, width=width)
+            # Stack by measured width / DPI, not a fixed desktop assumption.
+            two = width >= max(880, int(900*scale))
+            if layout_mode["columns"] != two:
+                layout_mode["columns"] = two
+                status.grid_configure(row=0, column=0, padx=(0, 7) if two else 0, pady=0 if two else (0, 12))
+                actions.grid_configure(row=0 if two else 1, column=1 if two else 0, padx=(7, 0) if two else 0)
+                body.columnconfigure(0, weight=5 if two else 1)
+                body.columnconfigure(1, weight=4 if two else 0)
+            single_connection = width < connection_buttons.winfo_reqwidth() + max(270, int(250*scale)) + 48
+            if layout_mode["connection"] != single_connection:
+                layout_mode["connection"] = single_connection
+                selector.grid_configure(columnspan=2 if single_connection else 1,
+                                        padx=(18, 18) if single_connection else (18, 10),
+                                        pady=(0, 8) if single_connection else (0, 15))
+                connection_buttons.grid_configure(row=2 if single_connection else 1, column=0 if single_connection else 1,
+                                                  columnspan=2 if single_connection else 1,
+                                                  sticky="ew" if single_connection else "e",
+                                                  padx=18 if single_connection else (0, 18))
+                for col in range(3):
+                    connection_buttons.columnconfigure(col, weight=1 if single_connection else 0)
+            stack_header = width < brand.winfo_reqwidth() + tools.winfo_reqwidth() + 24
+            if layout_mode["header"] != stack_header:
+                layout_mode["header"] = stack_header
+                tools.grid_configure(row=1 if stack_header else 0, column=0 if stack_header else 1,
+                                     sticky="w" if stack_header else "e",
+                                     pady=(9, 0) if stack_header else 0)
+            stack_logs = width < log_title.winfo_reqwidth() + log_tools.winfo_reqwidth() + 64
+            if layout_mode["logs"] != stack_logs:
+                layout_mode["logs"] = stack_logs
+                log_tools.grid_configure(row=1 if stack_logs else 0, column=0 if stack_logs else 1,
+                                         sticky="w" if stack_logs else "e",
+                                         pady=(7, 0) if stack_logs else 0)
+            wrap(footer_text, width - self.backup_btn.winfo_reqwidth() - 15)
+            wrap(self.banner_label, width - 36)
+            wrap(self.model_label, max(120, status.winfo_width()-38))
+            wrap(self.detail_label, max(120, status.winfo_width()-38))
+            wrap(self.gauge_label, max(120, gauge.winfo_width()-int(120*scale)))
+            wrap(self.warning, max(120, actions.winfo_width()-38))
+            self.viewport.configure(scrollregion=(0, 0, vw, max(self.viewport.winfo_height(), shell.winfo_reqheight()+28)))
+        self.viewport.bind("<Configure>", responsive)
+        shell.bind("<Configure>", responsive)
+        status.bind("<Configure>", responsive, add="+")
+        actions.bind("<Configure>", responsive, add="+")
+        tools.bind("<Configure>", responsive, add="+")
+        log_tools.bind("<Configure>", responsive, add="+")
+        self.root.after_idle(responsive)
+        def dashboard_wheel(event):
+            if event.widget.winfo_toplevel() != self.root:
+                return
+            if isinstance(event.widget, (tk.Text, tk.Entry, ttk.Combobox, ttk.Treeview, ttk.Scrollbar)):
+                return
+            self.viewport.yview_scroll(-1 if event.delta > 0 else 1, "units")
+        self.root.bind_all("<MouseWheel>", dashboard_wheel, add="+")
 
     def selected(self):
         i = self.combo.current()
@@ -369,8 +438,12 @@ class App:
         self.combo.configure(state="readonly" if ready and self.targets else "disabled")
         for b in (self.detect_btn, self.ip_btn, self.advanced_btn):
             b.configure(state="normal" if ready else "disabled")
+        selected = self.selected()
         for b in self.buttons:
-            b.configure(state="normal" if ready and self.selected() else "disabled")
+            b.configure(state="normal" if ready and selected else "disabled")
+        self.action_hint.set("Operación en curso. No desconecte la impresora." if self.busy else
+                             "Realice el mantenimiento físico de las almohadillas antes de restablecer." if selected else
+                             "Seleccione una impresora para habilitar las acciones.")
         native = self.busy and self.active_request is not None and self.active_request.interactive
         for w in (self.native_input, self.send_btn):
             w.configure(state="normal" if native else "disabled")
@@ -580,7 +653,7 @@ class App:
         win.configure(bg=BG)
         win.transient(self.root)
         win.geometry(f"{min(760, win.winfo_screenwidth()-40)}x{min(680, win.winfo_screenheight()-90)}")
-        win.minsize(620, 460)
+        win.minsize(min(620, win.winfo_screenwidth()-40), min(460, win.winfo_screenheight()-90))
         win.grab_set()
         win.after_idle(lambda: dark_titlebar(win))
         panel = card(win)
@@ -608,10 +681,10 @@ class App:
             var = tk.StringVar(value=value)
             fields[key] = var
             if choices:
-                w = ttk.Combobox(form, textvariable=var, values=choices, state="readonly")
+                w = RoundedField(form, combo=True, textvariable=var, values=choices, state="readonly", width=18)
             else:
                 w = entry(form, textvariable=var)
-            w.grid(row=i, column=1, sticky="ew", pady=3, ipady=3 if not choices else 0)
+            w.grid(row=i, column=1, sticky="ew", pady=4)
             return w
         row(0, "mode", "Acción", initial, MODES)
         row(1, "transport", "Conexión", transport, ("auto", "usb", "ip", "ip-auto"))
@@ -634,12 +707,19 @@ class App:
             ("native", "Texto / preguntas nativas", False))):
             v = tk.BooleanVar(value=default)
             checks[key] = v
-            ttk.Checkbutton(flags, text=caption, variable=v).grid(row=i//3, column=i%3, sticky="w", padx=(0, 12))
+            ttk.Checkbutton(flags, text=caption, variable=v).grid(row=i//2, column=i%2, sticky="w", padx=(0, 12))
         preview = tk.StringVar()
         label(form, "Comando a ejecutar", fg=MUTED).grid(row=11, column=0, sticky="nw", pady=(5, 2))
-        label(form, textvariable=preview, bg=BG, font=(MONO, 9), wraplength=450, padx=9, pady=8).grid(row=11, column=1, columnspan=2, sticky="ew")
+        preview_box = card(form, fill=BG, radius=8)
+        preview_box.grid(row=11, column=1, columnspan=2, sticky="ew", pady=5)
+        preview_label = label(preview_box, textvariable=preview, bg=BG, font=(MONO, 9), wraplength=320)
+        preview_label.pack(fill="x", padx=10, pady=9)
+        preview_box.bind("<Configure>", lambda e: preview_label.configure(wraplength=max(120, e.width-22)), add="+")
         hint = tk.StringVar()
-        label(form, textvariable=hint, fg=MUTED, wraplength=680, font=(FONT, 9)).grid(row=12, column=0, columnspan=3, sticky="ew", pady=(5, 0))
+        hint_label = label(form, textvariable=hint, fg=MUTED, wraplength=530, font=(FONT, 9))
+        hint_label.grid(row=12, column=0, columnspan=3, sticky="ew", pady=(5, 8))
+        form.bind("<Configure>", lambda e: hint_label.configure(wraplength=max(150, e.width-12)), add="+")
+        win.bind("<MouseWheel>", lambda e: canvas.yview_scroll(-1 if e.delta > 0 else 1, "units") if not isinstance(e.widget, (tk.Entry, ttk.Combobox)) else None, add="+")
         def request():
             params = {k: v.get() for k, v in fields.items()}
             params.update({k: v.get() for k, v in checks.items()})
@@ -837,6 +917,7 @@ class App:
         self.console.configure(state="disabled")
 
     def redraw_log(self):
+        self.detail_button.set_text("Detalle JSON: Sí" if self.technical.get() else "Detalle JSON: No")
         tail = self.detail_tail if self.technical.get() else self.summary_tail
         self.pending_log.clear()
         self.console.configure(state="normal")
@@ -924,8 +1005,45 @@ def main():
             root = tk.Tk()
             root.withdraw()
             app = App(root)
+            root.deiconify()
             root.update_idletasks()
             try:
+                # Exercise the real widgets at desktop and compact widths.
+                # No printer command is invoked by these layout checks.
+                app.set_badge("Conectado")  # longest common status, UI fixture only
+                for requested in (1160, 790):
+                    width = max(root.minsize()[0], min(requested, root.winfo_screenwidth()-32))
+                    height = max(root.minsize()[1], min(780, root.winfo_screenheight()-86))
+                    root.geometry(f"{width}x{height}")
+                    root.update()
+                    for _ in range(3):
+                        root.update_idletasks()
+                    left = app.viewport.winfo_rootx()
+                    right = left + app.viewport.winfo_width()
+                    for widget in app.layout_probe:
+                        assert widget.winfo_width() > 2, str(widget)
+                        assert widget.winfo_rootx() >= left-2, str(widget)
+                        assert widget.winfo_rootx() + widget.winfo_width() <= right+2, str(widget)
+                app.set_badge("Listo")
+                assert all(b.cget("state") == "disabled" and b.shape is not None for b in app.buttons)
+                for b in app.buttons:
+                    assert b.itemcget(b.shape, "fill") == ui.DISABLED[0]
+                    assert b.itemcget(b.shape, "outline") == ui.DISABLED[1]
+                calls = []
+                probe = button(app.shell, "UI test", lambda: calls.append(True))
+                probe.configure(state="disabled")
+                probe.invoke()
+                assert not calls
+                probe.configure(state="normal")
+                probe.invoke()
+                assert calls == [True]
+                app.light_mode.set(False)
+                probe._enter(None)
+                assert probe.animation is not None
+                app.light_mode.set(True)
+                probe._leave(None)
+                assert probe.animation is None
+                probe.destroy()
                 app.log("UI smoke test", detail=True, kind="raw")
                 app.flush_log()
                 assert "UI smoke test" not in app.console.get("1.0", "end")
