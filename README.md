@@ -6,6 +6,10 @@ Frontend independiente del motor oficial [Epson-Waste-Reset v1.6.2](https://gith
 
 **Actions → Build R-Reset Windows → ejecución verde del commit deseado → Artifacts → R-Reset-Windows-x64**. Extraiga todo el ZIP y abra R-Reset.exe. No necesita Python. Mantenga engine junto al ejecutable. Para activar manualmente: Actions → Build R-Reset Windows → Run workflow → main → Run workflow. Los tags generan ZIP en Releases.
 
+## Interfaz de escritorio
+
+Diseño monocromático con tarjetas, indicadores de estado, tabla de contadores y acciones agrupadas. La barra superior conserva el isotipo R y permite activar **Modo ligero**, que desactiva la animación indeterminada; los contadores y el progreso real de EWR permanecen disponibles. El registro muestra un resumen por defecto. Active **Detalle técnico / JSON** para ver los mensajes crudos recientes; **Exportar completo** guarda toda la sesión, sin truncar las líneas largas. El historial completo se conserva temporalmente en disco durante la sesión para reducir memoria. El área central puede desplazarse en pantallas pequeñas. No se requieren dependencias visuales adicionales.
+
 ## Acciones y parámetros
 
 | Operación | Comando real | GUI |
@@ -43,6 +47,6 @@ Realice mantenimiento físico de almohadillas antes de resetear; no se retira ti
 
 ## Compilación y comprobaciones
 
-Se conserva build.bat, el icono R, la descarga del motor oficial fijado con SHA-256 y el workflow windows-latest. El EXE no está firmado digitalmente. La compilación ejecuta pruebas unitarias de argumentos, transporte y errores del motor, y el smoke test del EXE abre el EWR real con --help en JSON para verificar sus flags publicados. Las pruebas unitarias usan fixtures exclusivamente de test, no un motor simulado dentro de la aplicación. No prueban hardware real.
+Se conserva build.bat, el icono R, la descarga del motor oficial fijado con SHA-256 y el workflow windows-latest. El EXE no está firmado digitalmente. La compilación ejecuta pruebas unitarias de argumentos, transporte y errores del motor, y el smoke test del EXE abre el EWR real con --help en JSON para verificar sus flags publicados, e inicializa la interfaz sin enviar comandos a una impresora, comprobando el modo ligero y el registro. Las pruebas unitarias usan fixtures exclusivamente de test, no un motor simulado dentro de la aplicación. No prueban hardware real.
 
 Referencias del motor: [README v1.6.2](https://github.com/RxNaison/Epson-Waste-Reset/blob/v1.6.2/README.md), [parser CLI](https://github.com/RxNaison/Epson-Waste-Reset/blob/v1.6.2/cli/args.cpp), [contrato JSON Lines](https://github.com/RxNaison/Epson-Waste-Reset/blob/v1.6.2/docs/json-output.md).
