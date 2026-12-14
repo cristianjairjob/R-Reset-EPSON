@@ -1,0 +1,1 @@
+Motor oficial EWR 1.6.2. `fetch.py` descarga el ZIP oficial, comprueba el SHA-256 publicado y extrae `ewr.exe`, `database.json` y la licencia. No se ejecuta el binario durante la descarga. `build.bat` hace este paso automáticamente. Los archivos se distribuyen junto al EXE en `dist/engine`.

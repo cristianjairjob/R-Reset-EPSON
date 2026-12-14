@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+/build/
+/dist/
+*.spec
+/engine/ewr.exe
+/engine/database.json
+/engine/LICENSE.txt
+/engine/backups/
+/engine/ewr_trace.log

@@ -1,0 +1,74 @@
+name: Build R-Reset Windows
+on:
+  push:
+    branches: ['**']
+    tags: ['*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Test and build Windows executable
+        shell: cmd
+        run: call build.bat
+      - name: Verify distribution and smoke test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($f in @('R-Reset.exe','engine/ewr.exe','engine/database.json','engine/LICENSE.txt','README.md','CREDITOS.md')) {
+            if (!(Test-Path -LiteralPath "dist/$f" -PathType Leaf)) { throw "Missing $f" }
+            if ((Get-Item -LiteralPath "dist/$f").Length -eq 0) { throw "Empty $f" }
+          }
+          foreach ($f in @('ewr.exe','database.json','LICENSE.txt')) {
+            if ((Get-FileHash "dist/engine/$f").Hash -ne (Get-FileHash "engine/$f").Hash) { throw "Copy mismatch: $f" }
+          }
+          $p = Start-Process -FilePath (Resolve-Path 'dist/R-Reset.exe') -ArgumentList '--self-test' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "EXE self-test failed: $($p.ExitCode)" }
+      - name: Upload Windows distribution
+        uses: actions/upload-artifact@v4
+        with:
+          name: R-Reset-Windows-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 90
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: R-Reset-Windows-x64
+          path: dist
+      - name: Publish ZIP in Releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Compress-Archive -Path dist/* -DestinationPath R-Reset-Windows-x64.zip -Force
+          gh release view "$env:TAG" --repo "$env:GH_REPO" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload "$env:TAG" R-Reset-Windows-x64.zip --repo "$env:GH_REPO" --clobber
+          } else {
+            gh release create "$env:TAG" R-Reset-Windows-x64.zip --repo "$env:GH_REPO" --verify-tag --generate-notes --title "$env:TAG"
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }
