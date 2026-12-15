@@ -124,7 +124,12 @@ class RoundedButton(tk.Canvas):
         self.shape = rounded(self, 1, 1, w-2, h-2, 8, fill=self.colors[0],
                              outline=self.colors[1], width=1)
         self.caption_id = self.create_text(w/2, h/2, text=self.caption,
-                                           font=self.font, fill=self.colors[2], width=max(1, w-12))
+                                           font=self.font, fill=self.colors[2], width=max(1, w-16))
+        bounds = self.bbox(self.caption_id)
+        if bounds:
+            needed = max(32 if self.small else 40, bounds[3]-bounds[1] + (14 if self.small else 18))
+            if int(super().cget("height")) != needed:
+                super().configure(height=needed)
 
     def _cancel(self):
         if self.animation is not None:

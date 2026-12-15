@@ -1,10 +1,10 @@
 # R / Reset - EPSON
 
-[![Descargar ZIP para Windows x64](https://img.shields.io/badge/DESCARGAR-ZIP%20WINDOWS%20x64-18181B?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/cristianjairjob/WASTEINKPAD/actions/runs/49226048986/artifacts/16722807024)
+[![Descargar ZIP para Windows x64](https://img.shields.io/badge/DESCARGAR-ZIP%20WINDOWS%20x64-18181B?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/cristianjairjob/R-Reset-EPSON/releases/latest/download/R-Reset-EPSON-Windows.zip)
 
-**[Descargar R / Reset para Windows x64 (.zip)](https://github.com/cristianjairjob/WASTEINKPAD/actions/runs/49226048986/artifacts/16722807024)** · [Compilación #6 verificada](https://github.com/cristianjairjob/WASTEINKPAD/actions/runs/49226048986)
+**[Descargar R / Reset para Windows x64 (.zip)](https://github.com/cristianjairjob/R-Reset-EPSON/releases/latest/download/R-Reset-EPSON-Windows.zip)**
 
-Paquete correspondiente al commit [Add silent background EWR release check and rounded update notice](https://github.com/cristianjairjob/WASTEINKPAD/commit/04508bb9b7daded007e2bd77e0bf6c4465e3a1bc). GitHub puede solicitar iniciar sesión para descargar el Artifact. Este ZIP tiene retención hasta el 14 de marzo de 2027; después de esa fecha deberá consultarse una compilación disponible en [Actions](https://github.com/cristianjairjob/WASTEINKPAD/actions).
+ZIP público de GitHub Releases, sin necesidad de iniciar sesión. [Ver releases](https://github.com/cristianjairjob/R-Reset-EPSON/releases) · [Compilaciones](https://github.com/cristianjairjob/R-Reset-EPSON/actions).
 
 ## ¿Qué es R / Reset?
 
@@ -12,14 +12,16 @@ R / Reset es una aplicación de escritorio ligera para Windows x64 que facilita 
 
 Permite detectar impresoras por USB o red, consultar su estado, información y contadores, simular un reset, generar y restaurar respaldos compatibles de EEPROM y solicitar pruebas de inyectores, limpieza de cabezal y Power Cleaning. La disponibilidad de cada operación depende del modelo y de EWR; no se garantiza compatibilidad universal.
 
-La interfaz oscura, redondeada y adaptable incorpora un modo ligero para equipos antiguos, que reduce las animaciones sin eliminar funciones. Al iniciar, consulta en segundo plano si existe una versión estable de EWR más reciente: solo muestra un aviso si encuentra una actualización superior y hay conexión. No sustituye automáticamente el motor.
+La interfaz oscura, redondeada y adaptable incorpora un modo ligero para equipos antiguos, que reduce las animaciones sin eliminar funciones. Al iniciar, consulta en segundo plano si existe una versión estable de EWR más reciente: solo muestra un aviso si encuentra una actualización superior y hay conexión. No sustituye automáticamente el motor. EWR se ejecuta con --no-update. Al abrir la app se realiza una detección inicial; después se compara la presencia de interfaces USBPRINT y la lista de colas de impresión de Windows, con debounce, sin reaccionar a dispositivos USB genéricos.
+
+La ventana **Impresiones** permite seleccionar una cola de Windows y enviar PDFs, imágenes o textos con calidad, color y copias por trabajo, sin depender de EWR.
 
 R / Reset es un frontend independiente, no una herramienta oficial de Epson. No reimplementa protocolos USB/SNMP, operaciones EEPROM ni algoritmos de reset: las operaciones y resultados proceden del motor real ewr.exe.
 
 ## Guía de uso
 
 1. **Descargar y extraer.** Descargue el ZIP desde el botón superior, extraiga todos sus archivos en una carpeta local y conserve la carpeta engine junto a R-Reset.exe. No ejecute el programa directamente dentro del ZIP. No necesita instalar Python.
-2. **Conectar la impresora.** Encienda la Epson y conéctela mediante USB o a una red accesible desde el computador. Abra R-Reset.exe, pulse **Detectar USB / red** y seleccione la impresora correcta. Si conoce su dirección IP, puede usar **Conectar IP**.
+2. **Conectar la impresora.** Encienda la Epson y conéctela mediante USB o a una red accesible desde el computador. Abra R-Reset.exe; la detección inicial se ejecuta automáticamente. Si lo necesita, pulse **Detectar USB / red** y seleccione la impresora correcta. Si conoce su dirección IP, puede usar **Conectar IP**.
 3. **Consultar el estado.** Pulse **Consultar estado e información**. Revise el modelo, los contadores, los límites y los datos disponibles; compruebe que corresponde a la impresora que desea mantener.
 4. **Realizar mantenimiento físico.** Si las almohadillas o la caja de mantenimiento requieren servicio, limpie o sustituya los componentes según las instrucciones del fabricante para ese modelo. El reset lógico no extrae tinta residual ni limpia físicamente estos componentes. No reinicie contadores para ocultar una saturación sin atenderla.
 5. **Respaldar y simular.** Cuando sea compatible, use **Avanzado → dump** para guardar datos de EEPROM (lectura USB). Pulse **Simular reset** para revisar el plan que devuelve EWR sin ejecutar el restablecimiento. Conserve los respaldos disponibles y revise cualquier error.
@@ -30,6 +32,16 @@ R / Reset es un frontend independiente, no una herramienta oficial de Epson. No 
 
 > **Importante:** restablecer un contador no elimina la tinta acumulada. El mantenimiento físico de las almohadillas o de la caja de mantenimiento es indispensable cuando corresponde. No todas las impresoras permiten resetear todos sus contadores mediante EWR.
 
+
+## Impresiones
+
+1. Abra **Impresiones** desde la barra superior. Seleccione una impresora instalada o pulse **Refrescar impresoras**. Esta función usa el driver de Windows, no EWR.
+2. Pulse **Agregar archivos**. Admite PDF, PNG, JPG, JPEG, BMP y TXT; puede agregar varios, quitar los seleccionados o limpiar la lista.
+3. Elija **Borrador**, **Normal** o **Alta**, **Color** o **Blanco y negro**, y de 1 a 99 copias por archivo.
+4. Pulse **Imprimir** y confirme el destino. El procesamiento y el envío al spooler ocurren en segundo plano. El registro muestra páginas, identificadores de trabajos, ajustes que el driver acepta y errores. Una aceptación del spooler no acredita la salida física del papel.
+5. La impresión usa DEVMODE por trabajo sin cambiar la configuración predeterminada de Windows. Las opciones dependen del driver; cuando este no acepta las copias solicitadas, se intenta usar trabajos individuales con una copia. PDF, imágenes y texto se procesan por páginas con límites de resolución para reducir memoria. Las operaciones de EWR se bloquean mientras se envían trabajos.
+
+La detección automática de USB observa exclusivamente interfaces USBPRINT presentes y colas de Windows. Tras un cambio se requiere otra muestra estable un segundo después. No se realizan exploraciones EWR periódicas cuando las impresoras no cambian; puede utilizar el botón manual si un dispositivo con driver no estándar no se anuncia mediante USBPRINT.
 
 ## Interfaz de escritorio
 
@@ -59,7 +71,7 @@ Diseño monocromático con superficies y botones redondeados dibujados mediante 
 | Ruta mantenimiento alternativa | --print-data | Selector Ruta de mantenimiento |
 | Ruta experimental no anunciada | --factory-as-print-data | Selector Ruta de mantenimiento; EWR decide |
 | Diagnóstico USB | --usb-soft-reset | Avanzado |
-| Actualizaciones | --no-update (por defecto); quitar marca permite actualización EWR | Avanzado |
+| Actualizaciones | --no-update (siempre activo en la interfaz) | Avanzado |
 | Confirmación estándar / nativa / forzada | --yes / sin flag / --force-yes | Avanzado: yes / ask / force |
 | Protocolo JSON Lines v1 | --json --json-version 1 | Por defecto; registro completo exportable |
 | Salida interactiva original | sin --json | Texto / preguntas nativas; Entrada EWR |
@@ -72,10 +84,14 @@ Realice mantenimiento físico de almohadillas antes de resetear; no se retira ti
 
 ## Compilación y comprobaciones
 
-Se conserva build.bat, el icono R, la descarga del motor oficial fijado con SHA-256 y el workflow windows-latest. El EXE no está firmado digitalmente. La compilación ejecuta pruebas unitarias de argumentos, transporte y errores del motor, y el smoke test del EXE abre el EWR real con --help en JSON para verificar sus flags publicados, e inicializa la interfaz sin enviar comandos a una impresora, comprobando el modo ligero, el registro, los bordes de los botones deshabilitados, su activación y las dimensiones de controles esenciales a dos anchos de ventana. Las pruebas unitarias usan fixtures exclusivamente de test, no un motor simulado dentro de la aplicación. No prueban hardware real.
+build.bat compila y empaqueta R-Reset-EPSON-Windows.zip, manteniendo el icono R y la descarga del motor oficial fijado con SHA-256. El workflow windows-latest verifica el ejecutable, publica el Artifact y crea una release pública desde main o un tag tras superar las pruebas. Incluye pywin32, Pillow y PyMuPDF. El EXE no está firmado digitalmente. La compilación ejecuta pruebas unitarias de argumentos, transporte y errores del motor, y el smoke test del EXE abre el EWR real con --help en JSON para verificar sus flags publicados, e inicializa la interfaz sin enviar comandos a una impresora, comprobando el modo ligero, el registro, los bordes de los botones deshabilitados, su activación y las dimensiones de controles esenciales a dos anchos de ventana. Las pruebas unitarias usan fixtures exclusivamente de test, no un motor simulado dentro de la aplicación. No prueban hardware real.
 
 Referencias del motor: [README v1.6.2](https://github.com/RxNaison/Epson-Waste-Reset/blob/v1.6.2/README.md), [parser CLI](https://github.com/RxNaison/Epson-Waste-Reset/blob/v1.6.2/cli/args.cpp), [contrato JSON Lines](https://github.com/RxNaison/Epson-Waste-Reset/blob/v1.6.2/docs/json-output.md).
 
 ## Actualizaciones de EWR
 
 Al iniciar se consulta una sola vez la última release estable oficial de GitHub en segundo plano. Timeout de red de 4 segundos y plazo de aviso de 5 segundos. Solo una versión superior a la incluida (1.6.2) muestra una tarjeta descartable con enlace oficial. Sin conexión, errores o versiones iguales/anteriores no se muestra nada. No se descarga ni reemplaza el motor automáticamente; el build sigue fijado a 1.6.2.
+
+## Licencias de impresión
+
+PyMuPDF se ofrece bajo AGPLv3 o licencia comercial; consulte [sus condiciones](https://pymupdf.io/licensing). La distribución incluye avisos, versiones instaladas y enlaces de código fuente en third-party/. El titular debe garantizar que la licencia del código de la aplicación y su distribución cumplen las obligaciones aplicables de PyMuPDF; no se ha cambiado la licencia del código propio. EWR conserva su licencia original.

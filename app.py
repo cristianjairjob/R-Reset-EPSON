@@ -17,6 +17,8 @@ from tkinter import ttk, messagebox, filedialog, simpledialog
 from backend import Ewr, EwrError, Request, Target, parse_targets, MODES
 import ui
 import updates
+import printer_monitor
+from print_window import PrintWindow
 import webbrowser
 from ui import RoundedSurface, RoundedButton, RoundedField, RoundedProgress, Badge, rounded
 
@@ -114,7 +116,7 @@ def dark_titlebar(win):
         pass
 
 class App:
-    def __init__(self, root, check_updates=True):
+    def __init__(self, root, check_updates=True, auto_detect=True):
         self.root = root
         self.engine = Ewr(BASE / "engine")
         self.targets = []
@@ -125,6 +127,9 @@ class App:
         self.active_request = None
         self.connected = False
         self.exporting = False
+        self.print_window = None
+        self.auto_pending = auto_detect
+        self.monitor_stop = threading.Event()
         # Only short tails are kept in RAM / Tk. The full log is streamed to disk.
         self.summary_tail = deque(maxlen=350)
         self.detail_tail = deque(maxlen=350)
@@ -138,7 +143,7 @@ class App:
         self.technical = tk.BooleanVar(root, value=False)
         self.activity_known = None
         self.animating = False
-        root.title("R / Reset  ·  Epson service utility")
+        root.title("R / Reset - EPSON")
         screen_w, screen_h = root.winfo_screenwidth(), root.winfo_screenheight()
         width, height = max(1, min(1240, screen_w - 32)), max(1, min(880, screen_h - 86))
         root.geometry(f"{width}x{height}")
@@ -163,6 +168,59 @@ class App:
         root.after(100, self.poll)
         if check_updates:
             self.check_updates()
+        if auto_detect:
+            threading.Thread(target=printer_monitor.watch, args=(self.monitor_stop, lambda: self.events.put(("printers_changed", None))), daemon=True).start()
+
+    def printing_busy(self):
+        return self.print_window is not None and self.print_window.busy
+
+    def open_prints(self):
+        if self.print_window is None:
+            self.print_window = PrintWindow(self)
+            dark_titlebar(self.print_window.win)
+        else:
+            self.print_window.win.deiconify()
+            self.print_window.win.lift()
+
+    def auto_detect(self):
+        # Only read-only EWR list, serialized with all other operations.
+        self.auto_pending = False
+        self.busy = True
+        self.active_request = Request("list")
+        self.activity_known = None
+        self.set_badge("Buscando")
+        self.controls()
+        self.banner.set("Comprobando impresoras…")
+        self.update_activity()
+        def worker():
+            try:
+                out = self.engine.run(Request("list"), lambda *_: None)
+                targets = parse_targets(out.data) if out.ok else []
+                self.events.put(("auto_detect_done", (targets, out.ok)))
+            except Exception:
+                self.events.put(("auto_detect_done", ([], False)))
+        threading.Thread(target=worker, daemon=False).start()
+
+    def finish_auto_detect(self, result):
+        targets, ok = result
+        previous = self.selected()
+        changed = targets != self.targets
+        self.busy = False
+        self.active_request = None
+        self.activity_known = None
+        self.update_activity()
+        if changed or not targets:
+            self.set_targets(targets, confirmed=ok)
+            if previous in targets:
+                self.combo.current(targets.index(previous))
+                self.select()
+        else:
+            self.connected = bool(targets) and ok
+        self.controls()
+        self.idle_badge()
+        self.banner.set(f"{len(targets)} impresora(s) detectada(s)." if targets else "Listo · sin impresoras detectadas")
+        if changed:
+            self.log(f"Detección automática: {len(targets)} impresora(s) detectada(s).")
 
     def check_updates(self):
         # A daemon worker never touches Tk. Ignore results after the UI deadline.
@@ -233,7 +291,9 @@ class App:
         self.badge_label = Badge(tools, self.badge)
         self.badge_label.grid(row=0, column=0, padx=(0, 8))
         self.light_button = button(tools, "Modo ligero: No", self.toggle_light, small=True)
-        self.light_button.grid(row=0, column=1, sticky="e")
+        self.light_button.grid(row=0, column=1, sticky="e", padx=(0, 8))
+        self.prints_btn = button(tools, "Impresiones", self.open_prints, small=True)
+        self.prints_btn.grid(row=0, column=2, sticky="e")
         brand.grid(row=0, column=0, sticky="ew")
         tools.grid(row=0, column=1, sticky="e")
 
@@ -395,7 +455,7 @@ class App:
         self.backup_btn = button(footer, "Carpeta de respaldos", self.open_backups, small=True)
         self.backup_btn.grid(row=0, column=1, sticky="e", padx=(8, 0))
 
-        self.layout_probe = (brand, self.badge_label, self.light_button, self.combo,
+        self.layout_probe = (brand, self.badge_label, self.light_button, self.prints_btn, self.combo,
                              self.detect_btn, self.ip_btn, self.advanced_btn,
                              *self.buttons, self.detail_button, self.export_btn, self.backup_btn)
         layout_mode = {"width": None, "columns": None, "connection": None, "header": None, "logs": None}
@@ -473,14 +533,15 @@ class App:
         i = self.combo.current()
         return self.targets[i] if 0 <= i < len(self.targets) else None
     def controls(self):
-        ready = not self.busy
+        ready = not self.busy and not self.printing_busy()
         self.combo.configure(state="readonly" if ready and self.targets else "disabled")
         for b in (self.detect_btn, self.ip_btn, self.advanced_btn):
             b.configure(state="normal" if ready else "disabled")
         selected = self.selected()
         for b in self.buttons:
             b.configure(state="normal" if ready and selected else "disabled")
-        self.action_hint.set("Operación en curso. No desconecte la impresora." if self.busy else
+        self.action_hint.set("Impresión en curso. Espere antes de usar EWR." if self.printing_busy() else
+                             "Operación en curso. No desconecte la impresora." if self.busy else
                              "Realice el mantenimiento físico de las almohadillas antes de restablecer." if selected else
                              "Seleccione una impresora para habilitar las acciones.")
         native = self.busy and self.active_request is not None and self.active_request.interactive
@@ -496,6 +557,8 @@ class App:
         elif self.native_row.winfo_manager():
             self.native_row.pack_forget()
         self.export_btn.configure(state="disabled" if self.exporting else "normal")
+        if self.print_window is not None:
+            self.print_window.controls()
 
     def clear_status(self):
         t = self.selected()
@@ -608,6 +671,8 @@ class App:
             self.advanced("restore", path)
 
     def launch(self, req, callback=None):
+        if self.busy or self.printing_busy():
+            return False
         try:
             args = req.flags()
         except Exception as exc:
@@ -685,7 +750,7 @@ class App:
             messagebox.showinfo("EWR", "Consulte el resultado del motor. Si la escritura finalizó, apague y encienda la impresora y vuelva a consultar su estado.", parent=self.root)
 
     def advanced(self, initial="status", source=""):
-        if self.busy:
+        if self.busy or self.printing_busy():
             return
         win = tk.Toplevel(self.root)
         win.title("R / EWR · Todos los comandos")
@@ -746,7 +811,10 @@ class App:
             ("native", "Texto / preguntas nativas", False))):
             v = tk.BooleanVar(value=default)
             checks[key] = v
-            ttk.Checkbutton(flags, text=caption, variable=v).grid(row=i//2, column=i%2, sticky="w", padx=(0, 12))
+            check = ttk.Checkbutton(flags, text=caption, variable=v)
+            check.grid(row=i//2, column=i%2, sticky="w", padx=(0, 12))
+            if key == "offline":
+                check.state(["disabled"])
         preview = tk.StringVar()
         label(form, "Comando a ejecutar", fg=MUTED).grid(row=11, column=0, sticky="nw", pady=(5, 2))
         preview_box = card(form, fill=BG, radius=8)
@@ -778,7 +846,7 @@ class App:
                          + ("restore-all: deshabilitado en release oficial. " if req.mode == "restore-all" else "")
                          + ("all-keys puede tardar horas. " if req.all_keys else "")
                          + ("force omite protecciones. " if req.consent == "force" else "")
-                         + "Desmarque no-update para permitir la actualización original de EWR.")
+                         + "EWR se ejecuta siempre con --no-update.")
             except Exception as exc:
                 preview.set(str(exc))
         for v in (*fields.values(), *checks.values()):
@@ -841,7 +909,7 @@ class App:
             self.animating = True
 
     def start(self, title, work, done):
-        if self.busy:
+        if self.busy or self.printing_busy():
             return
         self.busy = True
         self.callback = done
@@ -868,7 +936,17 @@ class App:
                 kind, item = self.events.get_nowait()
             except queue.Empty:
                 break
-            if kind == "update_available":
+            if kind == "printers_changed":
+                self.auto_pending = True
+                if self.print_window is not None and not self.print_window.busy:
+                    self.print_window.refresh()
+            elif kind == "auto_detect_done":
+                self.finish_auto_detect(item)
+            elif kind == "print_event":
+                window, event, value = item
+                if window is self.print_window:
+                    window.receive(event, value)
+            elif kind == "update_available":
                 self.show_update(item)
             elif kind == "log":
                 self.log(str(item))
@@ -918,7 +996,9 @@ class App:
             self.update_activity()
             self.banner.set(str(last_event.get("message") or "En curso"))
         self.flush_log()
-        self.root.after(12 if not self.events.empty() else (85 if self.busy else 140), self.poll)
+        if self.auto_pending and not self.busy and not self.printing_busy() and self.root.grab_current() is None:
+            self.auto_detect()
+        self.root.after(12 if not self.events.empty() else (85 if self.busy or self.printing_busy() else 140), self.poll)
 
     def log(self, text, detail=False, kind="meta"):
         s = datetime.datetime.now().strftime("%H:%M:%S") + "  " + text
@@ -1012,9 +1092,10 @@ class App:
         except (OSError, AttributeError) as exc:
             messagebox.showerror("Respaldos", str(exc), parent=self.root)
     def close(self):
-        if self.busy or self.exporting:
+        if self.busy or self.exporting or self.printing_busy():
             messagebox.showwarning("Operación en curso", "Espere a que termine la operación o exportación antes de cerrar.", parent=self.root)
         else:
+            self.monitor_stop.set()
             self.stop_animation()
             if self.flush_id is not None:
                 self.root.after_cancel(self.flush_id)
@@ -1045,7 +1126,7 @@ def main():
             # Smoke-test the real UI without connecting a printer or sending writes.
             root = tk.Tk()
             root.withdraw()
-            app = App(root, check_updates=False)
+            app = App(root, check_updates=False, auto_detect=False)
             root.deiconify()
             root.update_idletasks()
             try:
@@ -1111,6 +1192,27 @@ def main():
                 app.update_activity()
                 assert not app.animating
                 assert len(app.buttons) == 7
+                import win32print, win32gui, win32con, pywintypes, fitz
+                from PIL import Image, ImageWin
+                import printing
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp) / "test.pdf"
+                    with fitz.open() as doc:
+                        doc.new_page().insert_text((20, 40), "R / Reset")
+                        doc.save(str(path))
+                    with Image.new("RGB", (32, 48), "white") as img:
+                        img.save(Path(tmp) / "test.png")
+                    (Path(tmp) / "test.txt").write_text("R / Reset\nPrueba", encoding="utf-8")
+                    for ext in ("pdf", "png", "txt"):
+                        count = 0
+                        for image in printing.pages(Path(tmp) / ("test." + ext), 120, (600, 800)):
+                            assert image.width > 0 and image.height > 0
+                            count += 1
+                        assert count == 1
+                app.print_window = PrintWindow(app, refresh=False)
+                root.update_idletasks()
+                assert app.print_window.print_btn.cget("state") == "disabled"
+                app.print_window.close()
                 app.log_file.flush()
                 assert "UI smoke test" in app.log_path.read_text(encoding="utf-8")
             finally:
