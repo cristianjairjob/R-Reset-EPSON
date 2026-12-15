@@ -1218,7 +1218,10 @@ def main():
                     doc = Document()
                     doc.add_paragraph("R / Reset - Word")
                     doc.save(str(path))
-                    assert "R / Reset - Word" in print_preview.render(path)[1]
+                    assert "R / Reset - Word" in print_preview.docx_excerpt(path)
+                    preview = print_preview.render(path, prefer_word=False)
+                    assert preview[0] == "image" and preview[1].startswith(b"\x89PNG")
+                    import olefile
                     queue_file = folder / "print_queue.json"
                     app.print_window = PrintWindow(app, refresh=False, queue_file=queue_file)
                     window = app.print_window
@@ -1226,14 +1229,28 @@ def main():
                     assert window.print_btn.cget("state") == "disabled"
                     window.paths = [str(path)]
                     window.render_files()
-                    assert window.listbox.get(0) == path.name
+                    assert window.file_list.rows[str(path)][1].cget("text") == path.name
+                    assert window.file_list.rows[str(path)][2].cget("state") == "normal"
+                    root.update_idletasks()
+                    from unittest.mock import patch
+                    with patch.object(window.file_list, "name_at_pointer", return_value=str(path)):
+                        window.preview_path = str(path)
+                        window.receive_preview((window.preview_serial, preview))
+                        root.update_idletasks()
+                        assert window.preview_popup is not None
+                        assert window.preview_popup.winfo_children()[0].cget("image")
+                        window.hide_preview()
+                    window.file_list.selected = {str(path)}
+                    window.file_list.paint_selection()
+                    assert window.file_list.selected_paths() == [str(path)]
                     window.persist()
                     assert print_queue.load(queue_file, printing.EXTENSIONS) == [str(path)]
                     window.preview_path = str(path)
                     app.light_mode.set(True)
                     assert window.preview_path is None
                     app.light_mode.set(False)
-                    window.clear()
+                    window.file_list.rows[str(path)][2].invoke()
+                    assert not window.file_list.rows
                     assert print_queue.load(queue_file, printing.EXTENSIONS) == []
                     window.close()
                 app.log_file.flush()

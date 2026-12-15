@@ -61,3 +61,13 @@ def legacy_excerpt(source, limit=1200):
     with document(source) as doc:
         end = min(int(doc.Content.End), limit)
         return str(doc.Range(Start=0, End=end).Text)
+
+
+def export_preview_pdf(source, destination):
+    """Export only page one; the original file and printer settings stay untouched."""
+    with document(source) as doc:
+        doc.ExportAsFixedFormat(OutputFileName=str(Path(destination).resolve()),
+                                ExportFormat=17, OpenAfterExport=False, OptimizeFor=0,
+                                Range=3, From=1, To=1)
+    if not Path(destination).is_file():
+        raise RuntimeError("Word no generó la página de vista previa.")

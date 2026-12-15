@@ -3,3 +3,4 @@ pywin32>=306,<312
 pillow>=11,<13
 pymupdf>=1.26,<2
 python-docx>=1.2,<2
+olefile>=0.47,<1

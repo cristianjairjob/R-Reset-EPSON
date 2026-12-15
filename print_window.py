@@ -7,6 +7,7 @@ import os
 from io import BytesIO
 import print_queue
 import print_preview
+from file_rows import FileRows
 import ui
 import printer_monitor
 import printing
@@ -65,18 +66,8 @@ class PrintWindow:
         self.refresh_btn = btn(printer,"Refrescar impresoras",self.refresh)
         self.refresh_btn.pack(anchor="w",padx=16,pady=(0,12))
         files = section("02  /  ARCHIVOS")
-        filebox = tk.Frame(files,bg=ui.PANEL)
-        filebox.pack(fill="x",padx=16)
-        filebox.columnconfigure(0,weight=1)
-        self.listbox = tk.Listbox(filebox,height=4,selectmode="extended",bg=ui.BG,fg=ui.WHITE,
-                                  font=(ui.MONO,9),bd=0,highlightthickness=1,
-                                  highlightbackground=ui.LINE,selectbackground="#3F3F46")
-        y = ttk.Scrollbar(filebox,orient="vertical",command=self.listbox.yview)
-        x = ttk.Scrollbar(filebox,orient="horizontal",command=self.listbox.xview)
-        self.listbox.configure(xscrollcommand=x.set,yscrollcommand=y.set)
-        self.listbox.grid(row=0,column=0,sticky="ew")
-        y.grid(row=0,column=1,sticky="ns")
-        x.grid(row=1,column=0,sticky="ew")
+        self.file_list = FileRows(files, self.hover, self.hide_preview, self.remove_path, self.remove)
+        self.file_list.pack(fill="x",padx=16)
         tools = tk.Frame(files,bg=ui.PANEL)
         tools.pack(fill="x",padx=16,pady=(8,12))
         for c in range(3):
@@ -109,9 +100,6 @@ class PrintWindow:
         logs.bind("<Configure>",lambda e: status.configure(wraplength=max(80,e.width-32)),add="+")
         self.print_btn = btn(body,"Imprimir",self.start,True)
         self.print_btn.pack(fill="x",pady=(0,10))
-        self.listbox.bind("<Motion>", self.hover, add="+")
-        for sequence in ("<Leave>", "<ButtonPress>", "<MouseWheel>", "<Unmap>"):
-            self.listbox.bind(sequence, lambda _: self.hide_preview(), add="+")
         win.bind("<Destroy>", self.destroyed, add="+")
         self.light_trace = app.light_mode.trace_add("write", lambda *_: self.hide_preview())
         self.controls()
@@ -132,7 +120,7 @@ class PrintWindow:
             b.configure(state="normal" if ready else "disabled")
         for field in (self.printer,self.quality,self.color,self.copies):
             field.configure(state="readonly" if ready else "disabled")
-        self.listbox.configure(state="normal" if ready else "disabled")
+        self.file_list.set_enabled(ready)
         self.print_btn.configure(state="normal" if ready and self.paths and self.printer.get() and not self.app.busy else "disabled")
 
     def emit(self, kind, value):
@@ -169,10 +157,17 @@ class PrintWindow:
             self.render_files()
 
     def remove(self):
-        for i in reversed(self.listbox.curselection()):
-            del self.paths[i]
-        self.persist()
-        self.render_files()
+        selected = set(self.file_list.selected_paths())
+        if selected:
+            self.paths = [path for path in self.paths if path not in selected]
+            self.persist()
+            self.render_files()
+
+    def remove_path(self, path):
+        if path in self.paths and not self.busy and not self.loading and not self.queue_loading:
+            self.paths.remove(path)
+            self.persist()
+            self.render_files()
 
     def clear(self):
         self.paths.clear()
@@ -187,10 +182,7 @@ class PrintWindow:
 
     def render_files(self):
         self.hide_preview()
-        self.listbox.configure(state="normal")
-        self.listbox.delete(0,"end")
-        for path in self.paths:
-            self.listbox.insert("end",Path(path).name)
+        self.file_list.set_paths(self.paths)
         self.controls()
 
     def hide_preview(self):
@@ -218,21 +210,9 @@ class PrintWindow:
             except tk.TclError:
                 pass
 
-    def path_at(self, x, y):
-        if not self.paths:
-            return None
-        index = self.listbox.nearest(y)
-        box = self.listbox.bbox(index)
-        if box and 0 <= index < len(self.paths):
-            bx, by, bw, bh = box
-            if by <= y < by+bh and max(0,bx) <= x < bx+bw:
-                return self.paths[index]
-        return None
-
-    def hover(self, event):
+    def hover(self, path):
         if self.app.light_mode.get() or self.busy or self.loading or self.queue_loading or self.app.busy:
             return
-        path = self.path_at(event.x,event.y)
         if path == self.preview_path:
             return
         self.hide_preview()
@@ -242,7 +222,8 @@ class PrintWindow:
 
     def begin_preview(self):
         self.preview_after = None
-        if not self.preview_path or self.app.light_mode.get():
+        if not self.preview_path or self.app.light_mode.get() or self.file_list.name_at_pointer() != self.preview_path:
+            self.hide_preview()
             return
         self.preview_due = True
         if self.preview_busy:
@@ -255,8 +236,7 @@ class PrintWindow:
                 result = print_preview.render(path)
             except Exception as exc:
                 # A failed hover never raises a dialog or writes a log entry.
-                from word_support import WordUnavailable
-                result = ("text", str(exc) if isinstance(exc, WordUnavailable) else "Vista previa no disponible.")
+                result = print_preview.visual_text("Vista previa no disponible.", footer="", title="Archivo")
             self.emit("preview", (serial, result))
         threading.Thread(target=worker, daemon=True).start()
 
@@ -264,8 +244,8 @@ class PrintWindow:
         self.preview_busy = False
         serial, (kind, payload) = value
         if serial == self.preview_serial and self.preview_path and not self.app.light_mode.get():
-            x,y = self.listbox.winfo_pointerxy()
-            if self.listbox.winfo_containing(x,y) is self.listbox and self.path_at(x-self.listbox.winfo_rootx(),y-self.listbox.winfo_rooty()) == self.preview_path:
+            x,y = self.file_list.winfo_pointerxy()
+            if self.file_list.name_at_pointer() == self.preview_path:
                 popup = tk.Toplevel(self.win)
                 self.preview_popup = popup
                 popup.withdraw()

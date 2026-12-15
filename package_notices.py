@@ -12,6 +12,7 @@ sources = {
     "Pillow": "https://github.com/python-pillow/Pillow",
     "PyMuPDF": "https://github.com/pymupdf/PyMuPDF",
     "python-docx": "https://github.com/python-openxml/python-docx",
+    "olefile": "https://github.com/decalage2/olefile",
     "lxml": "https://github.com/lxml/lxml",
     "pyinstaller": "https://github.com/pyinstaller/pyinstaller",
 }
