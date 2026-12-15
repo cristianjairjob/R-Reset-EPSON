@@ -1209,10 +1209,33 @@ def main():
                             assert image.width > 0 and image.height > 0
                             count += 1
                         assert count == 1
-                app.print_window = PrintWindow(app, refresh=False)
-                root.update_idletasks()
-                assert app.print_window.print_btn.cget("state") == "disabled"
-                app.print_window.close()
+                import print_queue, print_preview, word_support
+                from docx import Document
+                from PIL import ImageTk
+                with tempfile.TemporaryDirectory() as tmp:
+                    folder = Path(tmp)
+                    path = folder / "prueba.docx"
+                    doc = Document()
+                    doc.add_paragraph("R / Reset - Word")
+                    doc.save(str(path))
+                    assert "R / Reset - Word" in print_preview.render(path)[1]
+                    queue_file = folder / "print_queue.json"
+                    app.print_window = PrintWindow(app, refresh=False, queue_file=queue_file)
+                    window = app.print_window
+                    root.update_idletasks()
+                    assert window.print_btn.cget("state") == "disabled"
+                    window.paths = [str(path)]
+                    window.render_files()
+                    assert window.listbox.get(0) == path.name
+                    window.persist()
+                    assert print_queue.load(queue_file, printing.EXTENSIONS) == [str(path)]
+                    window.preview_path = str(path)
+                    app.light_mode.set(True)
+                    assert window.preview_path is None
+                    app.light_mode.set(False)
+                    window.clear()
+                    assert print_queue.load(queue_file, printing.EXTENSIONS) == []
+                    window.close()
                 app.log_file.flush()
                 assert "UI smoke test" in app.log_path.read_text(encoding="utf-8")
             finally:

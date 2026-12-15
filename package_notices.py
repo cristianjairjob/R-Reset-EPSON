@@ -11,6 +11,8 @@ sources = {
     "pywin32": "https://github.com/mhammond/pywin32",
     "Pillow": "https://github.com/python-pillow/Pillow",
     "PyMuPDF": "https://github.com/pymupdf/PyMuPDF",
+    "python-docx": "https://github.com/python-openxml/python-docx",
+    "lxml": "https://github.com/lxml/lxml",
     "pyinstaller": "https://github.com/pyinstaller/pyinstaller",
 }
 lines = []

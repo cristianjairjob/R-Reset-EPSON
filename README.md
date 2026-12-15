@@ -14,7 +14,7 @@ Permite detectar impresoras por USB o red, consultar su estado, información y c
 
 La interfaz oscura, redondeada y adaptable incorpora un modo ligero para equipos antiguos, que reduce las animaciones sin eliminar funciones. Al iniciar, consulta en segundo plano si existe una versión estable de EWR más reciente: solo muestra un aviso si encuentra una actualización superior y hay conexión. No sustituye automáticamente el motor. EWR se ejecuta con --no-update. Al abrir la app se realiza una detección inicial; después se compara la presencia de interfaces USBPRINT y la lista de colas de impresión de Windows, con debounce, sin reaccionar a dispositivos USB genéricos.
 
-La ventana **Impresiones** permite seleccionar una cola de Windows y enviar PDFs, imágenes o textos con calidad, color y copias por trabajo, sin depender de EWR.
+La ventana **Impresiones** permite seleccionar una cola de Windows y enviar PDFs, imágenes, textos o documentos Word con calidad, color y copias por trabajo, sin depender de EWR.
 
 R / Reset es un frontend independiente, no una herramienta oficial de Epson. No reimplementa protocolos USB/SNMP, operaciones EEPROM ni algoritmos de reset: las operaciones y resultados proceden del motor real ewr.exe.
 
@@ -36,10 +36,18 @@ R / Reset es un frontend independiente, no una herramienta oficial de Epson. No 
 ## Impresiones
 
 1. Abra **Impresiones** desde la barra superior. Seleccione una impresora instalada o pulse **Refrescar impresoras**. Esta función usa el driver de Windows, no EWR.
-2. Pulse **Agregar archivos**. Admite PDF, PNG, JPG, JPEG, BMP y TXT; puede agregar varios, quitar los seleccionados o limpiar la lista.
+2. Pulse **Agregar archivos**. Admite PDF, PNG, JPG, JPEG, BMP, TXT, DOCX y DOC; puede agregar varios, quitar los seleccionados o limpiar la lista.
 3. Elija **Borrador**, **Normal** o **Alta**, **Color** o **Blanco y negro**, y de 1 a 99 copias por archivo.
 4. Pulse **Imprimir** y confirme el destino. El procesamiento y el envío al spooler ocurren en segundo plano. El registro muestra páginas, identificadores de trabajos, ajustes que el driver acepta y errores. Una aceptación del spooler no acredita la salida física del papel.
-5. La impresión usa DEVMODE por trabajo sin cambiar la configuración predeterminada de Windows. Las opciones dependen del driver; cuando este no acepta las copias solicitadas, se intenta usar trabajos individuales con una copia. PDF, imágenes y texto se procesan por páginas con límites de resolución para reducir memoria. Las operaciones de EWR se bloquean mientras se envían trabajos.
+5. La impresión usa DEVMODE por trabajo sin cambiar la configuración predeterminada de Windows. Las opciones dependen del driver; cuando este no acepta las copias solicitadas, se intenta usar trabajos individuales con una copia. PDF, imágenes, documentos Word convertidos y texto se procesan por páginas con límites de resolución para reducir memoria. Las operaciones de EWR se bloquean mientras se envían trabajos.
+
+### Lista de archivos y vista previa
+
+La lista se guarda al agregar, quitar o limpiar en `%LOCALAPPDATA%\R-Reset-EPSON\print_queue.json`. Contiene únicamente rutas locales, no copias de documentos ni datos enviados a Internet. Al abrir Impresiones se recuperan en segundo plano las rutas que siguen existiendo. La lista muestra solo el nombre; los nombres iguales en carpetas distintas siguen siendo entradas independientes. Limpiar lista elimina las referencias, no los documentos.
+
+Al mantener el cursor sobre un nombre durante 500 ms aparece una vista flotante sin barra de título: miniatura de imagen, primera página PDF o extracto de TXT/DOCX/DOC. DOCX usa python-docx y no necesita Word para la vista textual; DOC antiguo requiere Word COM. El extracto no reproduce toda la maquetación. La vista se genera en segundo plano, sin precargar todos los documentos, se cierra al salir del nombre y se desactiva por completo en Modo ligero.
+
+Para imprimir DOCX y DOC se requiere Microsoft Word de escritorio instalado y operativo. Una instancia COM separada abre el documento en solo lectura y exporta un PDF temporal con el diseño de Word; el mismo canal GDI de la aplicación aplica las copias, color y calidad solicitados mediante DEVMODE. El PDF se elimina al finalizar el trabajo; no se cambia la impresora predeterminada ni el documento original. Si Word no está disponible o rechaza el documento, se informa en el registro y se detiene el lote. La impresión final depende del controlador y se ajusta al área imprimible. No se instala Word con R / Reset.
 
 La detección automática de USB observa exclusivamente interfaces USBPRINT presentes y colas de Windows. Tras un cambio se requiere otra muestra estable un segundo después. No se realizan exploraciones EWR periódicas cuando las impresoras no cambian; puede utilizar el botón manual si un dispositivo con driver no estándar no se anuncia mediante USBPRINT.
 
@@ -84,7 +92,7 @@ Realice mantenimiento físico de almohadillas antes de resetear; no se retira ti
 
 ## Compilación y comprobaciones
 
-build.bat compila y empaqueta R-Reset-EPSON-Windows.zip, manteniendo el icono R y la descarga del motor oficial fijado con SHA-256. El workflow windows-latest verifica el ejecutable, publica el Artifact y crea una release pública desde main o un tag tras superar las pruebas. Incluye pywin32, Pillow y PyMuPDF. El EXE no está firmado digitalmente. La compilación ejecuta pruebas unitarias de argumentos, transporte y errores del motor, y el smoke test del EXE abre el EWR real con --help en JSON para verificar sus flags publicados, e inicializa la interfaz sin enviar comandos a una impresora, comprobando el modo ligero, el registro, los bordes de los botones deshabilitados, su activación y las dimensiones de controles esenciales a dos anchos de ventana. Las pruebas unitarias usan fixtures exclusivamente de test, no un motor simulado dentro de la aplicación. No prueban hardware real.
+build.bat compila y empaqueta R-Reset-EPSON-Windows.zip, manteniendo el icono R y la descarga del motor oficial fijado con SHA-256. El workflow windows-latest verifica el ejecutable, publica el Artifact y crea una release pública desde main o un tag tras superar las pruebas. Incluye pywin32, Pillow, PyMuPDF y python-docx. El EXE no está firmado digitalmente. La compilación ejecuta pruebas unitarias de argumentos, transporte y errores del motor, y el smoke test del EXE abre el EWR real con --help en JSON para verificar sus flags publicados, e inicializa la interfaz sin enviar comandos a una impresora, comprobando el modo ligero, el registro, los bordes de los botones deshabilitados, su activación y las dimensiones de controles esenciales a dos anchos de ventana. Las pruebas unitarias usan fixtures exclusivamente de test, no un motor simulado dentro de la aplicación. No prueban hardware real.
 
 Referencias del motor: [README v1.6.2](https://github.com/RxNaison/Epson-Waste-Reset/blob/v1.6.2/README.md), [parser CLI](https://github.com/RxNaison/Epson-Waste-Reset/blob/v1.6.2/cli/args.cpp), [contrato JSON Lines](https://github.com/RxNaison/Epson-Waste-Reset/blob/v1.6.2/docs/json-output.md).
 

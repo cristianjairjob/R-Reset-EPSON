@@ -3,8 +3,10 @@ from pathlib import Path
 import os
 import math
 import textwrap
+import tempfile
+from contextlib import contextmanager
 
-EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".bmp", ".txt"}
+EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".bmp", ".txt", ".docx", ".doc"}
 QUALITY = {"Borrador": (-1, 120), "Normal": (-3, 180), "Alta": (-4, 240)}
 COLOR = {"Color": 2, "Blanco y negro": 1}
 
@@ -123,6 +125,18 @@ def devmode(handle, printer, quality, color, copies, log):
         log("El driver ajustó la calidad solicitada (puede devolver DPI).")
     return dm, repeats
 
+@contextmanager
+def printable(path, log):
+    if path.suffix.lower() not in (".doc", ".docx"):
+        yield path
+        return
+    from word_support import export_pdf
+    log(f"{path.name}: preparando páginas con Microsoft Word (COM).")
+    with tempfile.TemporaryDirectory(prefix="r-reset-word-") as directory:
+        pdf = Path(directory) / "word.pdf"
+        export_pdf(path, pdf)
+        yield pdf
+
 def print_files(printer, paths, quality, color, copies, log):
     import win32print as wp
     import win32gui as wg
@@ -134,44 +148,45 @@ def print_files(printer, paths, quality, color, copies, log):
         dm, repeats = devmode(handle, printer, quality, color, copies, log)
         for file in paths:
             path = Path(file)
-            for copy in range(repeats):
-                dc = wg.CreateDC("WINSPOOL", printer, dm)
-                started = False
-                try:
-                    w = wp.GetDeviceCaps(dc, wc.HORZRES)
-                    h = wp.GetDeviceCaps(dc, wc.VERTRES)
-                    if min(w,h) <= 0:
-                        raise RuntimeError("Área imprimible inválida.")
-                    dpi = QUALITY[quality][1]
-                    dx = max(1, wp.GetDeviceCaps(dc, wc.LOGPIXELSX))
-                    dy = max(1, wp.GetDeviceCaps(dc, wc.LOGPIXELSY))
-                    job = wp.StartDoc(dc, (path.name, None, None, 0))
-                    started = True
-                    log(f"{path.name}: trabajo #{job}, copia/lote {copy+1}/{repeats}.")
-                    count = 0
-                    for count, image in enumerate(pages(path, dpi, (round(w*dpi/dx), round(h*dpi/dy))), 1):
-                        wp.StartPage(dc)
-                        rect = fit_rect(image.width, image.height, w, h)
-                        if color == "Blanco y negro":
-                            with ImageOps.grayscale(image) as gray, gray.convert("RGB") as rgb:
-                                ImageWin.Dib(rgb).draw(int(dc), rect)
-                        else:
-                            ImageWin.Dib(image).draw(int(dc), rect)
-                        wp.EndPage(dc)
-                        log(f"{path.name}: página {count} enviada al spooler.")
-                    if count == 0:
-                        raise ValueError("Archivo sin páginas imprimibles.")
-                    wp.EndDoc(dc)
+            with printable(path, log) as source:
+                for copy in range(repeats):
+                    dc = wg.CreateDC("WINSPOOL", printer, dm)
                     started = False
-                    log(f"Trabajo #{job} aceptado por Windows (no confirma impresión física).")
-                except Exception:
-                    if started:
-                        try:
-                            wp.AbortDoc(dc)
-                        except Exception:
-                            pass
-                    raise
-                finally:
-                    wg.DeleteDC(dc)
+                    try:
+                        w = wp.GetDeviceCaps(dc, wc.HORZRES)
+                        h = wp.GetDeviceCaps(dc, wc.VERTRES)
+                        if min(w,h) <= 0:
+                            raise RuntimeError("Área imprimible inválida.")
+                        dpi = QUALITY[quality][1]
+                        dx = max(1, wp.GetDeviceCaps(dc, wc.LOGPIXELSX))
+                        dy = max(1, wp.GetDeviceCaps(dc, wc.LOGPIXELSY))
+                        job = wp.StartDoc(dc, (path.name, None, None, 0))
+                        started = True
+                        log(f"{path.name}: trabajo #{job}, copia/lote {copy+1}/{repeats}.")
+                        count = 0
+                        for count, image in enumerate(pages(source, dpi, (round(w*dpi/dx), round(h*dpi/dy))), 1):
+                            wp.StartPage(dc)
+                            rect = fit_rect(image.width, image.height, w, h)
+                            if color == "Blanco y negro":
+                                with ImageOps.grayscale(image) as gray, gray.convert("RGB") as rgb:
+                                    ImageWin.Dib(rgb).draw(int(dc), rect)
+                            else:
+                                ImageWin.Dib(image).draw(int(dc), rect)
+                            wp.EndPage(dc)
+                            log(f"{path.name}: página {count} enviada al spooler.")
+                        if count == 0:
+                            raise ValueError("Archivo sin páginas imprimibles.")
+                        wp.EndDoc(dc)
+                        started = False
+                        log(f"Trabajo #{job} aceptado por Windows (no confirma impresión física).")
+                    except Exception:
+                        if started:
+                            try:
+                                wp.AbortDoc(dc)
+                            except Exception:
+                                pass
+                        raise
+                    finally:
+                        wg.DeleteDC(dc)
     finally:
         wp.ClosePrinter(handle)

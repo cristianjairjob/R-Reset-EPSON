@@ -3,14 +3,25 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from pathlib import Path
 import threading
+import os
+from io import BytesIO
+import print_queue
+import print_preview
 import ui
 import printer_monitor
 import printing
 
 class PrintWindow:
-    def __init__(self, app, refresh=True):
+    def __init__(self, app, refresh=True, queue_file=None):
         self.app = app
         self.paths = []
+        self.queue_file = Path(queue_file) if queue_file is not None else print_queue.queue_path()
+        self.queue_loading = refresh
+        self.preview_serial = 0
+        self.preview_path = None
+        self.preview_after = None
+        self.preview_popup = None
+        self.preview_busy = self.preview_due = False
         self.busy = self.loading = False
         self.win = win = tk.Toplevel(app.root)
         win.title("R / Reset - Impresiones")
@@ -98,12 +109,25 @@ class PrintWindow:
         logs.bind("<Configure>",lambda e: status.configure(wraplength=max(80,e.width-32)),add="+")
         self.print_btn = btn(body,"Imprimir",self.start,True)
         self.print_btn.pack(fill="x",pady=(0,10))
+        self.listbox.bind("<Motion>", self.hover, add="+")
+        for sequence in ("<Leave>", "<ButtonPress>", "<MouseWheel>", "<Unmap>"):
+            self.listbox.bind(sequence, lambda _: self.hide_preview(), add="+")
+        win.bind("<Destroy>", self.destroyed, add="+")
+        self.light_trace = app.light_mode.trace_add("write", lambda *_: self.hide_preview())
         self.controls()
         if refresh:
             self.refresh()
+            def read_queue():
+                try:
+                    self.emit("history", print_queue.load(self.queue_file, printing.EXTENSIONS))
+                except Exception as exc:
+                    self.emit("history_error", str(exc))
+            threading.Thread(target=read_queue, daemon=True).start()
 
     def controls(self):
-        ready = not self.busy and not self.loading
+        ready = not self.busy and not self.loading and not self.queue_loading
+        if not ready or self.app.busy:
+            self.hide_preview()
         for b in (self.add_btn,self.remove_btn,self.clear_btn,self.refresh_btn):
             b.configure(state="normal" if ready else "disabled")
         for field in (self.printer,self.quality,self.color,self.copies):
@@ -128,27 +152,146 @@ class PrintWindow:
         threading.Thread(target=worker,daemon=True).start()
 
     def add(self):
+        self.hide_preview()
         paths = filedialog.askopenfilenames(parent=self.win,filetypes=[
-            ("Documentos e imágenes","*.pdf *.png *.jpg *.jpeg *.bmp *.txt")])
+            ("Documentos e imágenes","*.pdf *.png *.jpg *.jpeg *.bmp *.txt *.docx *.doc"),
+            ("Word","*.docx *.doc")])
+        seen = {os.path.normcase(path) for path in self.paths}
+        changed = False
         for path in paths:
-            if Path(path).suffix.lower() in printing.EXTENSIONS and path not in self.paths:
+            key = os.path.normcase(path)
+            if Path(path).suffix.lower() in printing.EXTENSIONS and key not in seen:
                 self.paths.append(path)
-        self.render_files()
+                seen.add(key)
+                changed = True
+        if changed:
+            self.persist()
+            self.render_files()
 
     def remove(self):
         for i in reversed(self.listbox.curselection()):
             del self.paths[i]
+        self.persist()
         self.render_files()
 
     def clear(self):
         self.paths.clear()
+        self.persist()
         self.render_files()
 
+    def persist(self):
+        try:
+            print_queue.save(self.queue_file, self.paths)
+        except Exception as exc:
+            self.append("No se pudo guardar la lista local: " + str(exc))
+
     def render_files(self):
+        self.hide_preview()
+        self.listbox.configure(state="normal")
         self.listbox.delete(0,"end")
         for path in self.paths:
-            self.listbox.insert("end",path)
+            self.listbox.insert("end",Path(path).name)
         self.controls()
+
+    def hide_preview(self):
+        self.preview_serial += 1
+        self.preview_path = None
+        self.preview_due = False
+        if self.preview_after is not None:
+            try:
+                self.win.after_cancel(self.preview_after)
+            except tk.TclError:
+                pass
+            self.preview_after = None
+        if self.preview_popup is not None:
+            try:
+                self.preview_popup.destroy()
+            except tk.TclError:
+                pass
+            self.preview_popup = None
+
+    def destroyed(self, event):
+        if event.widget is self.win:
+            self.hide_preview()
+            try:
+                self.app.light_mode.trace_remove("write", self.light_trace)
+            except tk.TclError:
+                pass
+
+    def path_at(self, x, y):
+        if not self.paths:
+            return None
+        index = self.listbox.nearest(y)
+        box = self.listbox.bbox(index)
+        if box and 0 <= index < len(self.paths):
+            bx, by, bw, bh = box
+            if by <= y < by+bh and max(0,bx) <= x < bx+bw:
+                return self.paths[index]
+        return None
+
+    def hover(self, event):
+        if self.app.light_mode.get() or self.busy or self.loading or self.queue_loading or self.app.busy:
+            return
+        path = self.path_at(event.x,event.y)
+        if path == self.preview_path:
+            return
+        self.hide_preview()
+        if path:
+            self.preview_path = path
+            self.preview_after = self.win.after(500, self.begin_preview)
+
+    def begin_preview(self):
+        self.preview_after = None
+        if not self.preview_path or self.app.light_mode.get():
+            return
+        self.preview_due = True
+        if self.preview_busy:
+            return
+        self.preview_due = False
+        self.preview_busy = True
+        serial, path = self.preview_serial, self.preview_path
+        def worker():
+            try:
+                result = print_preview.render(path)
+            except Exception as exc:
+                # A failed hover never raises a dialog or writes a log entry.
+                from word_support import WordUnavailable
+                result = ("text", str(exc) if isinstance(exc, WordUnavailable) else "Vista previa no disponible.")
+            self.emit("preview", (serial, result))
+        threading.Thread(target=worker, daemon=True).start()
+
+    def receive_preview(self, value):
+        self.preview_busy = False
+        serial, (kind, payload) = value
+        if serial == self.preview_serial and self.preview_path and not self.app.light_mode.get():
+            x,y = self.listbox.winfo_pointerxy()
+            if self.listbox.winfo_containing(x,y) is self.listbox and self.path_at(x-self.listbox.winfo_rootx(),y-self.listbox.winfo_rooty()) == self.preview_path:
+                popup = tk.Toplevel(self.win)
+                self.preview_popup = popup
+                popup.withdraw()
+                popup.overrideredirect(True)
+                popup.attributes("-topmost",True)
+                popup.configure(bg=ui.BG)
+                if kind == "image":
+                    from PIL import Image, ImageTk
+                    with Image.open(BytesIO(payload)) as im:
+                        photo = ImageTk.PhotoImage(im, master=popup)
+                    preview = tk.Label(popup,image=photo,bg=ui.BG,bd=0,highlightthickness=0)
+                    preview.image = photo
+                else:
+                    preview = tk.Label(popup,text=payload,font=(ui.FONT,10),fg=ui.WHITE,bg=ui.PANEL,
+                                       wraplength=288,justify="left",anchor="nw",padx=10,pady=8,bd=0)
+                preview.pack()
+                popup.update_idletasks()
+                pw,ph = popup.winfo_reqwidth(),popup.winfo_reqheight()
+                left,top = popup.winfo_vrootx(),popup.winfo_vrooty()
+                right,bottom = left+popup.winfo_vrootwidth(),top+popup.winfo_vrootheight()
+                px = x+18 if x+18+pw <= right else x-pw-18
+                py = y+18 if y+18+ph <= bottom else y-ph-18
+                popup.geometry(f"+{max(left,min(px,right-pw))}+{max(top,min(py,bottom-ph))}")
+                popup.deiconify()
+        if self.preview_due and self.preview_path:
+            self.begin_preview()
 
     def append(self,text):
         self.logbox.configure(state="normal")
@@ -160,8 +303,9 @@ class PrintWindow:
         self.app.log("Impresiones · "+text)
 
     def start(self):
-        if self.busy or self.loading or self.app.busy:
+        if self.busy or self.loading or self.queue_loading or self.app.busy:
             return
+        self.hide_preview()
         printer, paths = self.printer.get(),tuple(self.paths)
         quality,color,copies = self.quality.get(),self.color.get(),int(self.copies.get())
         try:
@@ -185,7 +329,17 @@ class PrintWindow:
         threading.Thread(target=worker,daemon=False).start()
 
     def receive(self,kind,value):
-        if kind in ("queues","queue_error"):
+        if kind=="preview":
+            self.receive_preview(value)
+            return
+        if kind in ("history","history_error"):
+            self.queue_loading = False
+            if kind=="history":
+                self.paths = value
+                self.render_files()
+            else:
+                self.append("No se pudo recuperar la lista local: " + value)
+        elif kind in ("queues","queue_error"):
             self.loading = False
             if kind=="queues":
                 old = self.printer.get()
@@ -208,5 +362,6 @@ class PrintWindow:
         if self.busy:
             self.status.set("Espere a que termine el envío de trabajos.")
             return
+        self.hide_preview()
         self.app.print_window = None
         self.win.destroy()

@@ -31,7 +31,7 @@ jobs:
       - name: Test and build Windows executable
         shell: cmd
         run: call build.bat
-      - name: Verify distribution and smoke test
+      - name: Verify distribution, Word preview and queue smoke test
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'

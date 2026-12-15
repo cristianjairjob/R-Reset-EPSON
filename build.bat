@@ -33,7 +33,7 @@ if errorlevel 1 exit /b 1
 "%VPY%" engine\fetch.py
 if errorlevel 1 exit /b 1
 if exist "dist" rmdir /s /q "dist"
-"%VPY%" -m PyInstaller --noconfirm --clean --noupx --onefile --windowed --name R-Reset --icon "assets\app.ico" --add-data "assets;assets" --collect-all pymupdf --hidden-import fitz --hidden-import win32print --hidden-import win32gui app.py
+"%VPY%" -m PyInstaller --noconfirm --clean --noupx --onefile --windowed --name R-Reset --icon "assets\app.ico" --add-data "assets;assets" --collect-all pymupdf --hidden-import fitz --hidden-import win32print --hidden-import win32gui --hidden-import pythoncom --hidden-import win32com.client --collect-data docx app.py
 if errorlevel 1 exit /b 1
 mkdir "dist\engine"
 if errorlevel 1 exit /b 1
